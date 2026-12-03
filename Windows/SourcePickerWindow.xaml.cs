@@ -1,0 +1,214 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using Microsoft.Win32;
+using MultiViewStudio.Models;
+using MultiViewStudio.Services;
+
+namespace MultiViewStudio.Windows;
+
+public partial class SourcePickerWindow : Window
+{
+    public SlotConfig ResultConfig { get; private set; }
+    private string _webPlatform = "YouTube";
+
+    public SourcePickerWindow(int slotIndex, SlotConfig existing)
+    {
+        InitializeComponent();
+        ResultConfig = existing.Clone();
+        TitleText.Text = $"CH {slotIndex + 1} 소스 설정";
+
+        NameInput.Text = ResultConfig.Name;
+        GainSlider.Value = ResultConfig.VolumeGain;
+        GainLabel.Text = $"{ResultConfig.VolumeGain}%";
+
+        // Populate fields
+        _webPlatform = string.IsNullOrWhiteSpace(ResultConfig.PlatformLabel) || ResultConfig.Kind != SourceKind.Web
+            ? "YouTube" : ResultConfig.PlatformLabel;
+        WebUrlInput.Text = ResultConfig.Kind == SourceKind.Web ? ResultConfig.Url : "";
+        WebCropCheck.IsChecked = ResultConfig.WebCropEnabled;
+        WebSessionCheck.IsChecked = ResultConfig.UseSharedWebSession;
+
+        PrivateUrlInput.Text = ResultConfig.Kind is SourceKind.Omt or SourceKind.Srt or SourceKind.Rtmp ? ResultConfig.Url : "";
+        OmtPreviewCheck.IsChecked = ResultConfig.OmtPreviewQuality;
+        SrtLatencyInput.Text = ResultConfig.SrtLatencyMs.ToString();
+        SrtStreamIdInput.Text = ResultConfig.SrtStreamId;
+        SrtPassphraseInput.Text = ResultConfig.SrtPassphrase;
+
+        LocalFolderInput.Text = string.IsNullOrWhiteSpace(ResultConfig.LocalWatchFolder)
+            ? Environment.GetFolderPath(Environment.SpecialFolder.MyVideos)
+            : ResultConfig.LocalWatchFolder;
+        LocalFileInput.Text = ResultConfig.Kind == SourceKind.Local ? ResultConfig.Url : "";
+        LocalLoopCheck.IsChecked = ResultConfig.LocalLoop;
+
+        // Select initial tab
+        switch (ResultConfig.Kind)
+        {
+            case SourceKind.Omt:
+                SourceTabs.SelectedIndex = 1;
+                RadioOmt.IsChecked = true;
+                break;
+            case SourceKind.Srt:
+                SourceTabs.SelectedIndex = 1;
+                RadioSrt.IsChecked = true;
+                break;
+            case SourceKind.Rtmp:
+                SourceTabs.SelectedIndex = 1;
+                RadioRtmp.IsChecked = true;
+                break;
+            case SourceKind.Local:
+                SourceTabs.SelectedIndex = 2;
+                RadioOmt.IsChecked = true;
+                break;
+            default:
+                SourceTabs.SelectedIndex = 0;
+                RadioOmt.IsChecked = true;
+                break;
+        }
+
+        RefreshOmtList();
+    }
+
+    private void RefreshOmtList()
+    {
+        OmtSourceList.Items.Clear();
+        var sources = OmtDiscoveryService.DiscoverSources();
+        if (sources.Count == 0)
+        {
+            OmtSourceList.Items.Add("(LAN에서 탐색된 OMT 소스가 없습니다 — 송출 PC가 켜져 있는지 확인하거나 아래에 직접 입력)");
+        }
+        else
+        {
+            foreach (var s in sources) OmtSourceList.Items.Add(s);
+        }
+    }
+
+    private void RescanOmt_Click(object sender, RoutedEventArgs e) => RefreshOmtList();
+
+    private void OmtSourceList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (OmtSourceList.SelectedItem is string s && !s.StartsWith("("))
+        {
+            PrivateUrlInput.Text = s;
+            if (string.IsNullOrWhiteSpace(NameInput.Text) || NameInput.Text.StartsWith("CH "))
+                NameInput.Text = s;
+        }
+    }
+
+    private void GainSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (GainLabel != null) GainLabel.Text = $"{(int)GainSlider.Value}%";
+    }
+
+    private void WebPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && btn.Tag is string tag)
+        {
+            var parts = tag.Split('|');
+            _webPlatform = parts[0];
+            if (parts.Length > 1) WebUrlInput.Text = parts[1];
+        }
+    }
+
+    private void ProtoRadio_Changed(object sender, RoutedEventArgs e)
+    {
+        if (OmtBox == null || SrtBox == null) return;
+        OmtBox.Visibility = RadioOmt.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        SrtBox.Visibility = RadioSrt.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void BrowseFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFolderDialog { Title = "로컬 영상 감시 폴더 선택" };
+        if (dlg.ShowDialog() == true)
+            LocalFolderInput.Text = dlg.FolderName;
+    }
+
+    private void BrowseVideo_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = "로컬 영상 파일 선택",
+            Filter = "영상 파일|*.mp4;*.mov;*.mkv;*.ts;*.m2ts;*.avi;*.webm;*.wmv;*.flv|모든 파일|*.*"
+        };
+        if (dlg.ShowDialog() == true)
+        {
+            LocalFileInput.Text = dlg.FileName;
+            LocalFolderInput.Text = Path.GetDirectoryName(dlg.FileName) ?? LocalFolderInput.Text;
+            if (string.IsNullOrWhiteSpace(NameInput.Text) || NameInput.Text.StartsWith("CH "))
+                NameInput.Text = Path.GetFileNameWithoutExtension(dlg.FileName);
+        }
+    }
+
+    private static string DetectWebPlatform(string url, string fallback)
+    {
+        var low = url.ToLowerInvariant();
+        if (low.Contains("youtube.com") || low.Contains("youtu.be")) return "YouTube";
+        if (low.Contains("twitch.tv")) return "Twitch";
+        if (low.Contains("sooplive") || low.Contains("afreecatv")) return "SOOP";
+        if (low.Contains("kick.com")) return "Kick";
+        if (low.Contains("x.com") || low.Contains("twitter.com")) return "X";
+        if (low.Contains("facebook.com") || low.Contains("fb.watch")) return "Facebook";
+        return fallback;
+    }
+
+    private void ClearSlot_Click(object sender, RoutedEventArgs e)
+    {
+        ResultConfig.Kind = SourceKind.Empty;
+        ResultConfig.PlatformLabel = "NONE";
+        ResultConfig.Url = "";
+        ResultConfig.Name = $"CH {ResultConfig.Index + 1}";
+        DialogResult = true;
+    }
+
+    private void Cancel_Click(object sender, RoutedEventArgs e) => DialogResult = false;
+
+    private void Apply_Click(object sender, RoutedEventArgs e)
+    {
+        ResultConfig.Name = string.IsNullOrWhiteSpace(NameInput.Text) ? $"CH {ResultConfig.Index + 1}" : NameInput.Text.Trim();
+        ResultConfig.VolumeGain = (int)GainSlider.Value;
+
+        if (SourceTabs.SelectedIndex == 0)
+        {
+            var url = WebUrlInput.Text.Trim();
+            ResultConfig.Kind = SourceKind.Web;
+            ResultConfig.Url = url;
+            ResultConfig.PlatformLabel = DetectWebPlatform(url, _webPlatform);
+            ResultConfig.WebCropEnabled = WebCropCheck.IsChecked == true;
+            ResultConfig.UseSharedWebSession = WebSessionCheck.IsChecked == true;
+        }
+        else if (SourceTabs.SelectedIndex == 1)
+        {
+            ResultConfig.Url = PrivateUrlInput.Text.Trim();
+            if (RadioOmt.IsChecked == true)
+            {
+                ResultConfig.Kind = SourceKind.Omt;
+                ResultConfig.PlatformLabel = "OMT";
+                ResultConfig.OmtPreviewQuality = OmtPreviewCheck.IsChecked == true;
+            }
+            else if (RadioSrt.IsChecked == true)
+            {
+                ResultConfig.Kind = SourceKind.Srt;
+                ResultConfig.PlatformLabel = "SRT";
+                ResultConfig.SrtLatencyMs = int.TryParse(SrtLatencyInput.Text, out int lat) ? lat : 120;
+                ResultConfig.SrtStreamId = SrtStreamIdInput.Text.Trim();
+                ResultConfig.SrtPassphrase = SrtPassphraseInput.Text.Trim();
+            }
+            else
+            {
+                ResultConfig.Kind = SourceKind.Rtmp;
+                ResultConfig.PlatformLabel = "RTMP";
+            }
+        }
+        else
+        {
+            ResultConfig.Kind = SourceKind.Local;
+            ResultConfig.PlatformLabel = "LOCAL";
+            ResultConfig.LocalWatchFolder = LocalFolderInput.Text.Trim();
+            ResultConfig.Url = LocalFileInput.Text.Trim();
+            ResultConfig.LocalLoop = LocalLoopCheck.IsChecked == true;
+        }
+
+        DialogResult = true;
+    }
+}

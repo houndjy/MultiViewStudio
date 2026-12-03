@@ -1,0 +1,231 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using System.Web;
+using libomtnet;
+using MultiViewStudio.Mac.Models;
+
+namespace MultiViewStudio.Mac.Services;
+
+public static class MacPresetService
+{
+    private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
+
+    public static string DataRoot
+    {
+        get
+        {
+            var dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                "Library", "Application Support", "MultiViewStudio");
+            Directory.CreateDirectory(dir);
+            return dir;
+        }
+    }
+
+    private static string SettingsPath => Path.Combine(DataRoot, "settings.json");
+    private static string PresetsPath => Path.Combine(DataRoot, "presets.json");
+
+    public static AppSettings LoadSettings()
+    {
+        try
+        {
+            if (File.Exists(SettingsPath))
+                return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(SettingsPath), JsonOpts) ?? new AppSettings();
+        }
+        catch { }
+        return new AppSettings();
+    }
+
+    public static void SaveSettings(AppSettings s)
+    {
+        try { File.WriteAllText(SettingsPath, JsonSerializer.Serialize(s, JsonOpts)); } catch { }
+    }
+
+    public static List<PresetProfile> LoadPresets()
+    {
+        try
+        {
+            if (File.Exists(PresetsPath))
+            {
+                var list = JsonSerializer.Deserialize<List<PresetProfile>>(File.ReadAllText(PresetsPath), JsonOpts);
+                if (list is { Count: > 0 })
+                {
+                    foreach (var p in list) p.EnsureNineSlots();
+                    return list;
+                }
+            }
+        }
+        catch { }
+        return PresetProfile.CreateDefaults();
+    }
+
+    public static void SavePresets(List<PresetProfile> presets)
+    {
+        try { File.WriteAllText(PresetsPath, JsonSerializer.Serialize(presets, JsonOpts)); } catch { }
+    }
+}
+
+public static class MacOmtDiscoveryService
+{
+    public static List<string> DiscoverSources()
+    {
+        var results = new List<string>();
+        try
+        {
+            var addresses = OMTDiscovery.GetInstance()?.GetAddresses();
+            if (addresses != null)
+                results.AddRange(addresses.Where(a => !string.IsNullOrWhiteSpace(a)).Distinct());
+        }
+        catch { }
+        return results;
+    }
+}
+
+public sealed class MacHttpControlServer : IDisposable
+{
+    private TcpListener? _listener;
+    private CancellationTokenSource? _cts;
+
+    public bool IsRunning { get; private set; }
+    public int Port { get; private set; }
+
+    public Func<object>? OnGetStatus;
+    public Action<int, bool>? OnSelectAudio;
+    public Action? OnMuteAll;
+    public Action<LayoutMode>? OnSetLayout;
+    public Action? OnSyncAll;
+
+    public bool Start(int port)
+    {
+        Stop();
+        Port = port;
+        try
+        {
+            _listener = new TcpListener(IPAddress.Loopback, port);
+            _listener.Start();
+            IsRunning = true;
+            _cts = new CancellationTokenSource();
+            _ = AcceptLoopAsync(_cts.Token);
+            return true;
+        }
+        catch { Stop(); return false; }
+    }
+
+    public void Stop()
+    {
+        IsRunning = false;
+        try { _cts?.Cancel(); } catch { }
+        try { _listener?.Stop(); } catch { }
+        _listener = null;
+        _cts = null;
+    }
+
+    private async Task AcceptLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested && _listener != null)
+        {
+            try
+            {
+                var client = await _listener.AcceptTcpClientAsync(ct);
+                _ = Task.Run(() => HandleClientAsync(client), ct);
+            }
+            catch { break; }
+        }
+    }
+
+    private async Task HandleClientAsync(TcpClient client)
+    {
+        using (client)
+        {
+            try
+            {
+                using var stream = client.GetStream();
+                using var reader = new StreamReader(stream, Encoding.UTF8, false, 1024, true);
+                var reqLine = await reader.ReadLineAsync();
+                if (string.IsNullOrWhiteSpace(reqLine)) return;
+                while (!string.IsNullOrEmpty(await reader.ReadLineAsync())) { }
+
+                var parts = reqLine.Split(' ');
+                if (parts.Length < 2) return;
+                var raw = parts[1];
+                var qIdx = raw.IndexOf('?');
+                var path = (qIdx >= 0 ? raw[..qIdx] : raw).TrimEnd('/').ToLowerInvariant();
+
+                int code = 200;
+                object res = new { ok = true };
+                if (path == "/api/status") res = OnGetStatus?.Invoke() ?? new { ok = true };
+                else if (path == "/api/audio/mute") OnMuteAll?.Invoke();
+                else if (path.StartsWith("/api/audio/solo/") && int.TryParse(path.Split('/').Last(), out int ch) && ch is >= 1 and <= 9)
+                    OnSelectAudio?.Invoke(ch - 1, false);
+                else if (path.StartsWith("/api/audio/toggle/") && int.TryParse(path.Split('/').Last(), out int tch) && tch is >= 1 and <= 9)
+                    OnSelectAudio?.Invoke(tch - 1, true);
+                else if (path.StartsWith("/api/layout/"))
+                {
+                    var m = path.Split('/').Last() switch
+                    {
+                        "2x2" => LayoutMode.Grid2x2,
+                        "2+4" or "2plus4" or "top2bottom4" => LayoutMode.Top2Bottom4,
+                        _ => LayoutMode.Grid3x3
+                    };
+                    OnSetLayout?.Invoke(m);
+                }
+                else if (path == "/api/sync") OnSyncAll?.Invoke();
+                else { code = 404; res = new { ok = false }; }
+
+                var body = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(res));
+                var hdr = Encoding.ASCII.GetBytes($"HTTP/1.1 {code} OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
+                await stream.WriteAsync(hdr);
+                await stream.WriteAsync(body);
+            }
+            catch { }
+        }
+    }
+
+    public void Dispose() => Stop();
+}
+
+public sealed class MacSystemMonitorService
+{
+    private readonly Process _proc = Process.GetCurrentProcess();
+    private TimeSpan _lastCpu;
+    private DateTime _lastCheck = DateTime.UtcNow;
+    private long _lastBytes;
+
+    public MacSystemMonitorService()
+    {
+        _lastCpu = _proc.TotalProcessorTime;
+        _lastBytes = GetBytes();
+    }
+
+    public (double Cpu, double RamGb, double NetMbps) Sample()
+    {
+        var now = DateTime.UtcNow;
+        var sec = Math.Max(0.1, (now - _lastCheck).TotalSeconds);
+        _proc.Refresh();
+        var cpu = ((_proc.TotalProcessorTime - _lastCpu).TotalMilliseconds / (sec * 1000.0 * Environment.ProcessorCount)) * 100.0;
+        var ram = _proc.WorkingSet64 / (1024.0 * 1024.0 * 1024.0);
+        var curBytes = GetBytes();
+        var mbps = (Math.Max(0, curBytes - _lastBytes) * 8.0) / (sec * 1_000_000.0);
+        _lastCpu = _proc.TotalProcessorTime;
+        _lastCheck = now;
+        _lastBytes = curBytes;
+        return (Math.Clamp(cpu, 0, 100), ram, mbps);
+    }
+
+    private static long GetBytes()
+    {
+        long t = 0;
+        try
+        {
+            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+                if (ni.OperationalStatus == OperationalStatus.Up && ni.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+                    t += ni.GetIPv4Statistics().BytesReceived;
+        }
+        catch { }
+        return t;
+    }
+}

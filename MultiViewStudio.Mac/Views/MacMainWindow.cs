@@ -1,0 +1,384 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Styling;
+using Avalonia.Threading;
+using MultiViewStudio.Mac.Controls;
+using MultiViewStudio.Mac.Models;
+using MultiViewStudio.Mac.Services;
+
+namespace MultiViewStudio.Mac.Views;
+
+public sealed class MacMainWindow : Window
+{
+    private readonly bool _isSecondary;
+    private AppSettings _settings;
+    private List<PresetProfile> _presets;
+    private PresetProfile _currentPreset;
+    private LayoutMode _layout;
+    private int? _maximizedIdx;
+    private int _targetedIdx;
+    private readonly HashSet<int> _activeAudio = new();
+    private readonly MacSlotControl[] _slots = new MacSlotControl[9];
+    private readonly MacHttpControlServer _httpServer = new();
+    private readonly MacSystemMonitorService _sysMon = new();
+    private readonly DispatcherTimer _perfTimer;
+
+    private readonly ComboBox _presetCombo;
+    private readonly Border _audioPill;
+    private readonly TextBlock _audioText;
+    private readonly Button _themeBtn;
+    private readonly Grid _gridContainer;
+    private readonly TextBlock _statusPerf;
+    private readonly TextBlock _statusApi;
+    private readonly TextBlock _toastText;
+    private bool _suppressPreset;
+
+    public MacMainWindow(bool isSecondary = false)
+    {
+        _isSecondary = isSecondary;
+        _settings = MacPresetService.LoadSettings();
+        _presets = MacPresetService.LoadPresets();
+        _currentPreset = _presets.FirstOrDefault(p => p.Name == _settings.LastPresetName) ?? _presets[0];
+        _currentPreset.EnsureNineSlots();
+        _layout = NormalizeLayout(_settings.LastLayout);
+
+        Title = isSecondary ? "MultiView Studio (macOS) — 보조 모니터" : "MultiView Studio (macOS) — 3×3 Broadcast Multiviewer";
+        Width = 1440;
+        Height = 880;
+        MinWidth = 860;
+        MinHeight = 560;
+        Topmost = _settings.AlwaysOnTop;
+
+        ApplyTheme();
+
+        for (int i = 0; i < 9; i++)
+        {
+            var ctrl = new MacSlotControl { Margin = new Thickness(3) };
+            ctrl.AudioToggleRequested += OnAudioToggle;
+            ctrl.SourceConfigRequested += OnSourceConfig;
+            ctrl.MaximizeToggleRequested += OnMaximizeToggle;
+            ctrl.NameChanged += (_, _) => { UpdateAudioPill(); SaveAll(); };
+            ctrl.UrlChanged += (_, _) => SaveAll();
+            ctrl.SlotTargeted += idx => _targetedIdx = idx;
+            _slots[i] = ctrl;
+        }
+
+        // Top Toolbar
+        _presetCombo = new ComboBox { Width = 180 };
+        _presetCombo.SelectionChanged += (_, _) =>
+        {
+            if (_suppressPreset) return;
+            if (_presetCombo.SelectedIndex >= 0 && _presetCombo.SelectedIndex < _presets.Count)
+                SelectPreset(_presets[_presetCombo.SelectedIndex]);
+        };
+
+        var saveBtn = new Button { Content = "저장" };
+        saveBtn.Click += (_, _) => { SaveAll(); ShowToast($"프리셋 '{_currentPreset.Name}' 저장됨"); };
+
+        var addPresetBtn = new Button { Content = "+ 프리셋" };
+        addPresetBtn.Click += (_, _) =>
+        {
+            var np = new PresetProfile { Name = $"프리셋 {_presets.Count + 1}", Layout = _layout, Slots = _currentPreset.Slots.Select(s => s.Clone()).ToList() };
+            np.EnsureNineSlots();
+            _presets.Add(np);
+            SelectPreset(np);
+            SaveAll();
+        };
+
+        var layoutBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3 };
+        foreach (var (lbl, mode) in new[] { ("2×2", LayoutMode.Grid2x2), ("3×3", LayoutMode.Grid3x3), ("2+4", LayoutMode.Top2Bottom4) })
+        {
+            var b = new Button { Content = lbl, Padding = new Thickness(8, 4) };
+            b.Click += (_, _) => SetLayout(mode);
+            layoutBar.Children.Add(b);
+        }
+
+        _audioText = new TextBlock { Text = "🔇 전체 음소거", FontSize = 12, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        _audioPill = new Border { BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(5), Padding = new Thickness(8, 4), Child = _audioText };
+
+        var muteBtn = new Button { Content = "전체 음소거" };
+        muteBtn.Click += (_, _) => MuteAll();
+        var statsBtn = new Button { Content = "통계" };
+        statsBtn.Click += (_, _) => { _settings.ShowStatsOverlay = !_settings.ShowStatsOverlay; RefreshSlotFlags(); SaveAll(); };
+        var cleanBtn = new Button { Content = "클린뷰" };
+        cleanBtn.Click += (_, _) => { _settings.CleanView = !_settings.CleanView; RefreshSlotFlags(); SaveAll(); };
+        var syncBtn = new Button { Content = "동기화" };
+        syncBtn.Click += (_, _) => SyncAll();
+        var newWinBtn = new Button { Content = "+ 창" };
+        newWinBtn.Click += (_, _) => new MacMainWindow(isSecondary: true).Show();
+        var pinBtn = new Button { Content = "📌 고정" };
+        pinBtn.Click += (_, _) => { _settings.AlwaysOnTop = !_settings.AlwaysOnTop; Topmost = _settings.AlwaysOnTop; SaveAll(); };
+
+        _themeBtn = new Button { Content = _settings.IsDarkTheme ? "☀️ Light" : "🌙 Dark", FontWeight = FontWeight.SemiBold };
+        _themeBtn.Click += (_, _) =>
+        {
+            _settings.IsDarkTheme = !_settings.IsDarkTheme;
+            ApplyTheme();
+            RefreshSlotFlags();
+            SaveAll();
+        };
+
+        var leftBar = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new Border { Width = 28, Height = 28, CornerRadius = new CornerRadius(6), Background = Brush.Parse("#2563EB"), Child = new TextBlock { Text = "MV", Foreground = Brushes.White, FontWeight = FontWeight.Bold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } },
+                new TextBlock { Text = "MultiView Studio", FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) },
+                _presetCombo, saveBtn, addPresetBtn, layoutBar
+            }
+        };
+
+        var rightBar = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 5,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { _audioPill, muteBtn, statsBtn, cleanBtn, syncBtn, newWinBtn, pinBtn, _themeBtn }
+        };
+
+        var topDock = new DockPanel { LastChildFill = false };
+        DockPanel.SetDock(leftBar, Dock.Left);
+        DockPanel.SetDock(rightBar, Dock.Right);
+        topDock.Children.Add(leftBar);
+        topDock.Children.Add(rightBar);
+        var topToolbar = new Border { Padding = new Thickness(10, 7), BorderThickness = new Thickness(0, 0, 0, 1), BorderBrush = Brush.Parse("#334155"), Child = topDock };
+
+        _gridContainer = new Grid { Margin = new Thickness(6) };
+
+        // Status bar
+        _statusApi = new TextBlock { Text = "API: HTTP :8090", FontSize = 11, Foreground = Brush.Parse("#22C55E"), Margin = new Thickness(0, 0, 12, 0) };
+        _toastText = new TextBlock { Text = "1~9: 오디오 솔로 | Shift+1~9: 멀티 청취 | H: 클린뷰 | M: 음소거", FontSize = 11, Opacity = 0.75 };
+        _statusPerf = new TextBlock { Text = "CPU 0% | RAM 0.0 GB | NET 0.0 Mbps", FontFamily = new FontFamily("Menlo, Consolas, monospace"), FontSize = 11, Opacity = 0.75 };
+        var footDock = new DockPanel();
+        var footLeft = new StackPanel { Orientation = Orientation.Horizontal, Children = { _statusApi, _toastText } };
+        DockPanel.SetDock(footLeft, Dock.Left);
+        DockPanel.SetDock(_statusPerf, Dock.Right);
+        footDock.Children.Add(footLeft);
+        footDock.Children.Add(_statusPerf);
+        var footer = new Border { Padding = new Thickness(10, 5), BorderThickness = new Thickness(0, 1, 0, 0), BorderBrush = Brush.Parse("#334155"), Child = footDock };
+
+        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto") };
+        Grid.SetRow(topToolbar, 0);
+        Grid.SetRow(_gridContainer, 1);
+        Grid.SetRow(footer, 2);
+        root.Children.Add(topToolbar);
+        root.Children.Add(_gridContainer);
+        root.Children.Add(footer);
+        Content = root;
+
+        _perfTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
+        _perfTimer.Tick += (_, _) =>
+        {
+            var (c, r, n) = _sysMon.Sample();
+            _statusPerf.Text = $"CPU {c:F0}% | RAM {r:F2} GB | NET {n:F1} Mbps";
+        };
+
+        KeyDown += Window_KeyDown;
+        Opened += (_, _) =>
+        {
+            BindPresets();
+            BindAllSlots();
+            RebuildGrid();
+            UpdateAudioPill();
+            if (!_isSecondary && _settings.EnableHttpApi) StartHttpApi();
+            _perfTimer.Start();
+        };
+        Closed += (_, _) =>
+        {
+            _perfTimer.Stop();
+            _httpServer.Dispose();
+            foreach (var s in _slots) s.Dispose();
+            SaveAll();
+        };
+    }
+
+    private void ApplyTheme()
+    {
+        if (Application.Current != null)
+            Application.Current.RequestedThemeVariant = _settings.IsDarkTheme ? ThemeVariant.Dark : ThemeVariant.Light;
+        if (_themeBtn != null)
+            _themeBtn.Content = _settings.IsDarkTheme ? "☀️ Light" : "🌙 Dark";
+    }
+
+    private void StartHttpApi()
+    {
+        _httpServer.OnGetStatus = () => new { preset = _currentPreset.Name, layout = _layout.ToString(), activeAudio = _activeAudio.Select(i => i + 1).ToArray() };
+        _httpServer.OnSelectAudio = (idx, multi) => Dispatcher.UIThread.Post(() => OnAudioToggle(idx, multi));
+        _httpServer.OnMuteAll = () => Dispatcher.UIThread.Post(MuteAll);
+        _httpServer.OnSetLayout = m => Dispatcher.UIThread.Post(() => SetLayout(m));
+        _httpServer.OnSyncAll = () => Dispatcher.UIThread.Post(SyncAll);
+        bool ok = _httpServer.Start(_settings.HttpApiPort);
+        _statusApi.Text = ok ? $"API: HTTP :{_settings.HttpApiPort}" : "API: OFF";
+    }
+
+    private void BindPresets()
+    {
+        _suppressPreset = true;
+        _presetCombo.Items.Clear();
+        foreach (var p in _presets) _presetCombo.Items.Add(p.Name);
+        _presetCombo.SelectedIndex = Math.Max(0, _presets.IndexOf(_currentPreset));
+        _suppressPreset = false;
+    }
+
+    private void BindAllSlots()
+    {
+        _currentPreset.EnsureNineSlots();
+        for (int i = 0; i < 9; i++)
+            _slots[i].Bind(i, _currentPreset.Slots[i], _settings, _activeAudio.Contains(i), _maximizedIdx == i);
+    }
+
+    private static LayoutMode NormalizeLayout(LayoutMode m) => m switch
+    {
+        LayoutMode.Grid2x2 => LayoutMode.Grid2x2,
+        LayoutMode.Grid3x3 => LayoutMode.Grid3x3,
+        LayoutMode.Top2Bottom4 or LayoutMode.Main1Plus5 or LayoutMode.Main1Plus7 => LayoutMode.Top2Bottom4,
+        _ => LayoutMode.Grid2x2
+    };
+
+    private void RebuildGrid()
+    {
+        _gridContainer.Children.Clear();
+        _gridContainer.RowDefinitions.Clear();
+        _gridContainer.ColumnDefinitions.Clear();
+
+        if (_maximizedIdx is int m)
+        {
+            AddTracks(1, 1);
+            Place(m, 0, 0);
+            return;
+        }
+
+        _layout = NormalizeLayout(_layout);
+
+        switch (_layout)
+        {
+            case LayoutMode.Grid2x2:
+                AddTracks(2, 2); for (int i = 0; i < 4; i++) Place(i, i / 2, i % 2); break;
+            case LayoutMode.Grid3x3:
+                AddTracks(3, 3); for (int i = 0; i < 9; i++) Place(i, i / 3, i % 3); break;
+            case LayoutMode.Top2Bottom4:
+                _gridContainer.RowDefinitions.Add(new RowDefinition(2, GridUnitType.Star));
+                _gridContainer.RowDefinitions.Add(new RowDefinition(1, GridUnitType.Star));
+                for (int c = 0; c < 4; c++) _gridContainer.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
+                Place(0, 0, 0, 1, 2); Place(1, 0, 2, 1, 2);
+                Place(2, 1, 0); Place(3, 1, 1); Place(4, 1, 2); Place(5, 1, 3);
+                break;
+        }
+    }
+
+    private void AddTracks(int r, int c)
+    {
+        for (int i = 0; i < r; i++) _gridContainer.RowDefinitions.Add(new RowDefinition(1, GridUnitType.Star));
+        for (int j = 0; j < c; j++) _gridContainer.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
+    }
+
+    private void Place(int idx, int r, int c, int rs = 1, int cs = 1)
+    {
+        var ctrl = _slots[idx];
+        Grid.SetRow(ctrl, r); Grid.SetColumn(ctrl, c);
+        Grid.SetRowSpan(ctrl, rs); Grid.SetColumnSpan(ctrl, cs);
+        _gridContainer.Children.Add(ctrl);
+        ctrl.UpdateFlags(_settings, _activeAudio.Contains(idx), _maximizedIdx == idx);
+    }
+
+    private void OnAudioToggle(int idx, bool multi)
+    {
+        if (multi) { if (!_activeAudio.Add(idx)) _activeAudio.Remove(idx); }
+        else
+        {
+            if (_activeAudio.Count == 1 && _activeAudio.Contains(idx)) _activeAudio.Clear();
+            else { _activeAudio.Clear(); _activeAudio.Add(idx); }
+        }
+        RefreshSlotFlags();
+        UpdateAudioPill();
+    }
+
+    private async void OnSourceConfig(int idx)
+    {
+        var dlg = new MacSourceDialog(idx, _currentPreset.Slots[idx]);
+        var res = await dlg.ShowDialog<bool>(this);
+        if (res)
+        {
+            _currentPreset.Slots[idx] = dlg.ResultConfig;
+            _currentPreset.Slots[idx].Index = idx;
+            _slots[idx].Bind(idx, _currentPreset.Slots[idx], _settings, _activeAudio.Contains(idx), _maximizedIdx == idx);
+            SaveAll();
+        }
+    }
+
+    private void OnMaximizeToggle(int idx)
+    {
+        _maximizedIdx = _maximizedIdx == idx ? null : idx;
+        RebuildGrid();
+    }
+
+    private void SetLayout(LayoutMode m) { _layout = m; _maximizedIdx = null; RebuildGrid(); SaveAll(); }
+    private void SelectPreset(PresetProfile p) { _currentPreset = p; _layout = p.Layout; _maximizedIdx = null; BindPresets(); BindAllSlots(); RebuildGrid(); }
+    private void MuteAll() { _activeAudio.Clear(); RefreshSlotFlags(); UpdateAudioPill(); }
+    private void SyncAll() { foreach (var s in _slots) s.SyncOrReload(); ShowToast("모든 라이브 스트림 동기화 실행"); }
+    private void RefreshSlotFlags() { for (int i = 0; i < 9; i++) _slots[i].UpdateFlags(_settings, _activeAudio.Contains(i), _maximizedIdx == i); }
+    private void ShowToast(string msg) => _toastText.Text = msg;
+
+    private void UpdateAudioPill()
+    {
+        if (_activeAudio.Count == 0)
+        {
+            _audioText.Text = "🔇 전체 음소거";
+            _audioPill.BorderBrush = Brush.Parse("#475569");
+        }
+        else if (_activeAudio.Count == 1)
+        {
+            int idx = _activeAudio.First();
+            _audioText.Text = $"🔊 CH {idx + 1}: {_currentPreset.Slots[idx].Name}";
+            _audioPill.BorderBrush = Brush.Parse("#22C55E");
+        }
+        else
+        {
+            _audioText.Text = $"🔊 멀티: CH {string.Join(", ", _activeAudio.OrderBy(x => x).Select(x => x + 1))}";
+            _audioPill.BorderBrush = Brush.Parse("#22C55E");
+        }
+    }
+
+    private void SaveAll()
+    {
+        _settings.LastLayout = _layout;
+        _settings.LastPresetName = _currentPreset.Name;
+        _currentPreset.Layout = _layout;
+        MacPresetService.SaveSettings(_settings);
+        MacPresetService.SavePresets(_presets);
+    }
+
+    private void Window_KeyDown(object? sender, KeyEventArgs e)
+    {
+        if (_slots.Any(s => s.IsEditingText)) return;
+        if (e.Key == Key.Tab && e.KeyModifiers == KeyModifiers.None)
+        {
+            if (_maximizedIdx != null) _maximizedIdx = null;
+            else _maximizedIdx = _targetedIdx;
+            RebuildGrid();
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.Escape && _maximizedIdx != null) { _maximizedIdx = null; RebuildGrid(); e.Handled = true; return; }
+        if (e.Key == Key.M) { MuteAll(); e.Handled = true; return; }
+        if (e.Key == Key.H) { _settings.CleanView = !_settings.CleanView; RefreshSlotFlags(); e.Handled = true; return; }
+
+        int idx = e.Key switch
+        {
+            >= Key.D1 and <= Key.D9 => (int)(e.Key - Key.D1),
+            >= Key.NumPad1 and <= Key.NumPad9 => (int)(e.Key - Key.NumPad1),
+            _ => -1
+        };
+        if (idx >= 0)
+        {
+            OnAudioToggle(idx, e.KeyModifiers.HasFlag(KeyModifiers.Shift));
+            e.Handled = true;
+        }
+    }
+}

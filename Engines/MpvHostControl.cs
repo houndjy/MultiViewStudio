@@ -1,0 +1,317 @@
+using System.Runtime.InteropServices;
+using System.Windows.Interop;
+using MultiViewStudio.Models;
+
+namespace MultiViewStudio.Engines;
+
+public sealed class MpvHostControl : HwndHost
+{
+    private const int WS_CHILD = 0x40000000;
+    private const int WS_VISIBLE = 0x10000000;
+    private const int WS_CLIPCHILDREN = 0x02000000;
+    private const int WM_MOUSEMOVE = 0x0200;
+    private const int WM_LBUTTONDOWN = 0x0201;
+    private const int WM_LBUTTONDBLCLK = 0x0203;
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateWindowEx(
+        int dwExStyle, string lpClassName, string lpWindowName, int dwStyle,
+        int x, int y, int nWidth, int nHeight,
+        IntPtr hWndParent, IntPtr hMenu, IntPtr hInstance, IntPtr lpParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool DestroyWindow(IntPtr hwnd);
+
+    private IntPtr _hwnd;
+    private IntPtr _mpv;
+    private bool _disposed;
+    private string? _pendingUrl;
+    private SlotConfig? _pendingConfig;
+    private AppSettings? _settings;
+    private bool _isMuted = true;
+    private int _gain = 100;
+
+    public event Action? VideoDoubleClicked;
+    public event Action? VideoInteracted;
+
+    public bool IsMpvInitialized => _mpv != IntPtr.Zero;
+
+    protected override HandleRef BuildWindowCore(HandleRef hwndParent)
+    {
+        _hwnd = CreateWindowEx(
+            0, "static", "",
+            WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
+            0, 0, 100, 100,
+            hwndParent.Handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+
+        InitializeMpv();
+        return new HandleRef(this, _hwnd);
+    }
+
+    protected override void DestroyWindowCore(HandleRef hwnd)
+    {
+        DestroyMpv();
+        if (_hwnd != IntPtr.Zero)
+        {
+            DestroyWindow(_hwnd);
+            _hwnd = IntPtr.Zero;
+        }
+    }
+
+    protected override IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == WM_LBUTTONDOWN || msg == WM_MOUSEMOVE)
+        {
+            VideoInteracted?.Invoke();
+        }
+        else if (msg == WM_LBUTTONDBLCLK)
+        {
+            VideoDoubleClicked?.Invoke();
+            handled = true;
+        }
+        return base.WndProc(hwnd, msg, wParam, lParam, ref handled);
+    }
+
+    private void InitializeMpv()
+    {
+        if (_mpv != IntPtr.Zero || _hwnd == IntPtr.Zero) return;
+        try
+        {
+            _mpv = LibMpvInterop.mpv_create();
+            if (_mpv == IntPtr.Zero) return;
+
+            long wid = _hwnd.ToInt64();
+            LibMpvInterop.mpv_set_option(_mpv, "wid", LibMpvInterop.MpvFormatInt64, ref wid);
+            LibMpvInterop.mpv_set_option_string(_mpv, "vo", "gpu");
+            LibMpvInterop.mpv_set_option_string(_mpv, "hwdec", _settings?.HardwareDecoder ?? "auto-safe");
+            LibMpvInterop.mpv_set_option_string(_mpv, "keep-open", "yes");
+            LibMpvInterop.mpv_set_option_string(_mpv, "idle", "yes");
+            LibMpvInterop.mpv_set_option_string(_mpv, "osc", "no");
+            LibMpvInterop.mpv_set_option_string(_mpv, "osd-level", "0");
+            LibMpvInterop.mpv_set_option_string(_mpv, "input-default-bindings", "no");
+            LibMpvInterop.mpv_set_option_string(_mpv, "input-vo-keyboard", "no");
+            LibMpvInterop.mpv_set_option_string(_mpv, "volume-max", "200");
+            LibMpvInterop.mpv_set_option_string(_mpv, "mute", _isMuted ? "yes" : "no");
+            LibMpvInterop.mpv_set_option_string(_mpv, "volume", _gain.ToString());
+            LibMpvInterop.mpv_set_option_string(_mpv, "network-timeout", "8");
+
+            ApplyAudioDeviceOption(_settings?.AudioOutputDeviceId);
+
+            if (LibMpvInterop.mpv_initialize(_mpv) < 0)
+            {
+                DestroyMpv();
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(_pendingUrl) && _pendingConfig != null)
+            {
+                LoadInternal(_pendingConfig, _settings);
+            }
+        }
+        catch
+        {
+            DestroyMpv();
+        }
+    }
+
+    private void ApplyAudioDeviceOption(string? wasapiDeviceId)
+    {
+        if (_mpv == IntPtr.Zero) return;
+        if (string.IsNullOrWhiteSpace(wasapiDeviceId))
+            LibMpvInterop.mpv_set_property_string(_mpv, "audio-device", "auto");
+        else
+            LibMpvInterop.mpv_set_property_string(_mpv, "audio-device", $"wasapi/{wasapiDeviceId}");
+    }
+
+    public void ApplySettings(AppSettings settings)
+    {
+        _settings = settings;
+        if (_mpv == IntPtr.Zero) return;
+        try
+        {
+            LibMpvInterop.mpv_set_property_string(_mpv, "hwdec", settings.HardwareDecoder);
+            ApplyAudioDeviceOption(settings.AudioOutputDeviceId);
+            if (settings.EnableLoudnessNormalize)
+                LibMpvInterop.mpv_set_property_string(_mpv, "af", "lavfi=[dynaudnorm=f=150:g=15]");
+            else
+                LibMpvInterop.mpv_set_property_string(_mpv, "af", "");
+        }
+        catch { }
+    }
+
+    public void Load(SlotConfig config, AppSettings settings)
+    {
+        _pendingConfig = config;
+        _pendingUrl = config.Url;
+        _settings = settings;
+        _gain = config.VolumeGain;
+
+        if (_mpv != IntPtr.Zero)
+            LoadInternal(config, settings);
+    }
+
+    private void LoadInternal(SlotConfig config, AppSettings? settings)
+    {
+        if (_mpv == IntPtr.Zero) return;
+        try
+        {
+            bool isLive = config.Kind is SourceKind.Srt or SourceKind.Rtmp;
+            if (isLive)
+            {
+                LibMpvInterop.mpv_set_property_string(_mpv, "profile", "low-latency");
+                LibMpvInterop.mpv_set_property_string(_mpv, "cache", "no");
+                LibMpvInterop.mpv_set_property_string(_mpv, "demuxer-lavf-o", "fflags=+nobuffer+discardcorrupt");
+                LibMpvInterop.mpv_set_property_string(_mpv, "loop-file", "no");
+                LibMpvInterop.mpv_set_property_string(_mpv, "speed", "1.0");
+            }
+            else
+            {
+                LibMpvInterop.mpv_set_property_string(_mpv, "cache", "yes");
+                LibMpvInterop.mpv_set_property_string(_mpv, "loop-file", config.LocalLoop ? "inf" : "no");
+                double spd = config.LocalSpeed > 0 ? config.LocalSpeed : 1.0;
+                LibMpvInterop.mpv_set_property(_mpv, "speed", LibMpvInterop.MpvFormatDouble, ref spd);
+            }
+
+            if (settings != null) ApplySettings(settings);
+            SetAudioState(!_isMuted, config.VolumeGain);
+
+            string targetUrl = BuildStreamUrl(config);
+            if (string.IsNullOrWhiteSpace(targetUrl))
+            {
+                Stop();
+                return;
+            }
+
+            LibMpvInterop.mpv_set_property_string(_mpv, "pause", "no");
+            LibMpvInterop.Command(_mpv, "loadfile", targetUrl, "replace");
+        }
+        catch { }
+    }
+
+    private static string BuildStreamUrl(SlotConfig config)
+    {
+        var url = config.Url?.Trim() ?? string.Empty;
+        if (config.Kind != SourceKind.Srt || string.IsNullOrWhiteSpace(url))
+            return url;
+
+        // Append SRT query parameters if specified and not already present
+        var sep = url.Contains('?') ? "&" : "?";
+        if (config.SrtLatencyMs > 0 && !url.Contains("latency=", StringComparison.OrdinalIgnoreCase))
+        {
+            url += $"{sep}latency={config.SrtLatencyMs * 1000}";
+            sep = "&";
+        }
+        if (!string.IsNullOrWhiteSpace(config.SrtStreamId) && !url.Contains("streamid=", StringComparison.OrdinalIgnoreCase))
+        {
+            url += $"{sep}streamid={Uri.EscapeDataString(config.SrtStreamId)}";
+            sep = "&";
+        }
+        if (!string.IsNullOrWhiteSpace(config.SrtPassphrase) && !url.Contains("passphrase=", StringComparison.OrdinalIgnoreCase))
+        {
+            url += $"{sep}passphrase={Uri.EscapeDataString(config.SrtPassphrase)}";
+        }
+        return url;
+    }
+
+    public void Stop()
+    {
+        if (_mpv == IntPtr.Zero) return;
+        try { LibMpvInterop.Command(_mpv, "stop"); } catch { }
+    }
+
+    public void SetAudioState(bool unmuted, int gainPercent)
+    {
+        _isMuted = !unmuted;
+        _gain = Math.Clamp(gainPercent, 0, 200);
+        if (_mpv == IntPtr.Zero) return;
+        try
+        {
+            LibMpvInterop.mpv_set_property_string(_mpv, "mute", _isMuted ? "yes" : "no");
+            double vol = _gain;
+            LibMpvInterop.mpv_set_property(_mpv, "volume", LibMpvInterop.MpvFormatDouble, ref vol);
+        }
+        catch { }
+    }
+
+    public void SetPaused(bool paused)
+    {
+        if (_mpv == IntPtr.Zero) return;
+        try { LibMpvInterop.mpv_set_property_string(_mpv, "pause", paused ? "yes" : "no"); } catch { }
+    }
+
+    public bool IsPaused()
+    {
+        return LibMpvInterop.GetPropertyString(_mpv, "pause") == "yes";
+    }
+
+    public void SeekAbsolute(double seconds)
+    {
+        if (_mpv == IntPtr.Zero) return;
+        try
+        {
+            LibMpvInterop.Command(_mpv, "seek", seconds.ToString(System.Globalization.CultureInfo.InvariantCulture), "absolute");
+        }
+        catch { }
+    }
+
+    public void SetLoop(bool loop)
+    {
+        if (_mpv == IntPtr.Zero) return;
+        try { LibMpvInterop.mpv_set_property_string(_mpv, "loop-file", loop ? "inf" : "no"); } catch { }
+    }
+
+    public void SetSpeed(double speed)
+    {
+        if (_mpv == IntPtr.Zero) return;
+        try { LibMpvInterop.mpv_set_property(_mpv, "speed", LibMpvInterop.MpvFormatDouble, ref speed); } catch { }
+    }
+
+    public (double TimePos, double Duration, bool IsIdle, bool IsPaused, string StatsText, long FrameCount) PollStats()
+    {
+        if (_mpv == IntPtr.Zero)
+            return (0, 0, true, false, "libmpv 미초기화", 0);
+
+        try
+        {
+            bool idle = LibMpvInterop.GetPropertyString(_mpv, "idle-active") == "yes";
+            bool paused = LibMpvInterop.GetPropertyString(_mpv, "pause") == "yes";
+            double pos = LibMpvInterop.GetPropertyDouble(_mpv, "time-pos") ?? 0;
+            double dur = LibMpvInterop.GetPropertyDouble(_mpv, "duration") ?? 0;
+            long w = LibMpvInterop.GetPropertyInt64(_mpv, "video-params/w") ?? 0;
+            long h = LibMpvInterop.GetPropertyInt64(_mpv, "video-params/h") ?? 0;
+            double fps = LibMpvInterop.GetPropertyDouble(_mpv, "estimated-vf-fps") ?? 0;
+            double bitrate = LibMpvInterop.GetPropertyDouble(_mpv, "video-bitrate") ?? 0;
+            long drops = LibMpvInterop.GetPropertyInt64(_mpv, "frame-drop-count") ?? 0;
+            long frames = LibMpvInterop.GetPropertyInt64(_mpv, "estimated-frame-number") ?? 0;
+
+            string stats = idle
+                ? "대기 중"
+                : $"{w}x{h} · {fps:F1}fps · {(bitrate / 1_000_000.0):F1} Mbps · drop {drops}";
+
+            return (pos, dur, idle, paused, stats, frames);
+        }
+        catch
+        {
+            return (0, 0, true, false, "상태 조회 실패", 0);
+        }
+    }
+
+    private void DestroyMpv()
+    {
+        if (_mpv != IntPtr.Zero)
+        {
+            try { LibMpvInterop.mpv_terminate_destroy(_mpv); } catch { }
+            _mpv = IntPtr.Zero;
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (!_disposed)
+        {
+            _disposed = true;
+            DestroyMpv();
+        }
+        base.Dispose(disposing);
+    }
+}

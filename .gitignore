@@ -1,0 +1,28 @@
+# Build artifacts & IDE
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.log
+
+# Local toolchain & downloaded binaries (fetched automatically by CI or build scripts)
+.tools/
+dist/
+dist_stage/
+MultiViewStudio/
+NativeLibs/
+MultiViewStudio.Mac/NativeLibs/
+MultiViewStudio.Mac/pub_arm64/
+MultiViewStudio.Mac/pub_x64/
+MultiViewStudio_Data/
+
+# Large binary archives & executables (distributed via GitHub Releases)
+*.exe
+*.dll
+*.dylib
+*.cab
+*.7z
+*.zip
+*.dmg
+*.pkg

@@ -1,0 +1,142 @@
+<Window x:Class="MultiViewStudio.Windows.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="환경 설정 — MultiView Studio"
+        Width="660" Height="520"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="NoResize"
+        Background="{DynamicResource PanelBgBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}">
+  <Grid>
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+
+    <Border Grid.Row="0" Background="{DynamicResource TopbarBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="0,0,0,1" Padding="16,12">
+      <StackPanel>
+        <TextBlock Text="환경 설정" FontSize="15" FontWeight="Bold" />
+        <TextBlock Text="WASAPI 오디오 출력, GPU 하드웨어 디코딩, 장애 경고, 외부 제어 API를 설정합니다." FontSize="12" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0" />
+      </StackPanel>
+    </Border>
+
+    <TabControl Grid.Row="1" Margin="16,12" Background="{DynamicResource PanelBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}">
+      <!-- TAB 0: Audio & Hotkeys -->
+      <TabItem Header="오디오 &amp; 단축키">
+        <StackPanel Margin="12">
+          <TextBlock Text="오디오 출력 장치 (Windows WASAPI · libmpv / OMT 적용)" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,5" />
+          <ComboBox x:Name="AudioDeviceCombo" Style="{StaticResource MvComboBoxStyle}" DisplayMemberPath="FriendlyName" Margin="0,0,0,14" />
+
+          <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,0,0,12">
+            <StackPanel>
+              <CheckBox x:Name="GlobalHotkeyCheck" Content="전역 단축키 활성화 (다른 프로그램 조작 중에도 Alt+1~9 오디오 전환, Alt+0 음소거)" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8" />
+              <CheckBox x:Name="LoudnessNormCheck" Content="자동 음량 평준화 (Dynamic Loudness Normalize)" Foreground="{DynamicResource TextPrimaryBrush}" />
+            </StackPanel>
+          </Border>
+
+          <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="12">
+            <StackPanel>
+              <TextBlock Text="단축키 안내" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,6" />
+              <TextBlock FontFamily="Consolas" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" LineHeight="18">
+                1 ~ 9 / Numpad 1~9 : 해당 슬롯 오디오 솔로 (같은 키 재입력 시 전체 음소거)&#x0a;Shift + 1 ~ 9      : 복수 슬롯 동시 청취 토글&#x0a;Tab                : 타겟 슬롯 전체화면 확대 / 멀티뷰 복귀&#x0a;M / H / F11 / ESC  : 전체 음소거 / 클린뷰 / 전체화면 / 확대 복귀
+              </TextBlock>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </TabItem>
+
+      <!-- TAB 1: Performance & Decoding -->
+      <TabItem Header="성능 &amp; 디코딩">
+        <StackPanel Margin="12">
+          <TextBlock Text="하드웨어 가속 디코더 (libmpv)" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,5" />
+          <ComboBox x:Name="HwDecCombo" Style="{StaticResource MvComboBoxStyle}" Margin="0,0,0,12">
+            <ComboBoxItem Content="자동 안전 가속 (NVDEC / D3D11VA — 권장)" Tag="auto-safe" />
+            <ComboBoxItem Content="NVIDIA NVDEC 강제" Tag="nvdec" />
+            <ComboBoxItem Content="DirectX 11 (D3D11VA)" Tag="d3d11va" />
+            <ComboBoxItem Content="소프트웨어 디코딩 (CPU)" Tag="no" />
+          </ComboBox>
+
+          <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="12">
+            <StackPanel>
+              <CheckBox x:Name="LimitFpsCheck" Content="다채널(5채널 이상) 모니터링 시 30fps 제한 우선 적용" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8" />
+              <CheckBox x:Name="OmtPreviewPrefCheck" Content="OMT 수신 시 저부하 Preview 스트림 우선 수신" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8" />
+              <CheckBox x:Name="PreferEmbeddedWv2Check" Content="내장 WebView2 독립 런타임 우선 사용 (완전 오프라인 독립 모드)" Foreground="{DynamicResource TextPrimaryBrush}" />
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </TabItem>
+
+      <!-- TAB 2: Stability & Alerts -->
+      <TabItem Header="안정성 &amp; 경고">
+        <StackPanel Margin="12">
+          <Grid Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="12" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0">
+              <TextBlock Text="자동 재연결 간격 (초, 0=끔)" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4" />
+              <TextBox x:Name="ReconnectSecInput" Style="{StaticResource MvTextBoxStyle}" FontFamily="Consolas" />
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+              <TextBlock Text="무음 경고 임계치 (dB, 0=끔)" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4" />
+              <TextBox x:Name="SilenceDbInput" Style="{StaticResource MvTextBoxStyle}" FontFamily="Consolas" />
+            </StackPanel>
+          </Grid>
+
+          <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="12">
+            <StackPanel>
+              <CheckBox x:Name="FreezeAlertCheck" Content="영상 멈춤(Freeze) 또는 스트림 끊김 감지 시 슬롯 테두리 적색 경고" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8" />
+              <CheckBox x:Name="ShowVuCheck" Content="모든 슬롯 우측 실시간 스테레오 VU 미터 표시" Foreground="{DynamicResource TextPrimaryBrush}" />
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </TabItem>
+
+      <!-- TAB 3: External Control API & Web Session -->
+      <TabItem Header="외부 제어 &amp; 세션">
+        <StackPanel Margin="12">
+          <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,0,0,12">
+            <StackPanel>
+              <DockPanel Margin="0,0,0,8">
+                <CheckBox x:Name="HttpApiCheck" Content="HTTP 외부 제어 API 활성화 (Stream Deck · Companion 연동)" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                  <TextBlock Text="포트: " VerticalAlignment="Center" Foreground="{DynamicResource TextMutedBrush}" />
+                  <TextBox x:Name="HttpPortInput" Style="{StaticResource MvTextBoxStyle}" Width="72" FontFamily="Consolas" />
+                </StackPanel>
+              </DockPanel>
+              <TextBlock FontFamily="Consolas" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" LineHeight="17">
+                POST http://127.0.0.1:8090/api/audio/solo/1   (1~9 오디오 솔로)&#x0a;POST http://127.0.0.1:8090/api/audio/mute     (전체 음소거)&#x0a;POST http://127.0.0.1:8090/api/layout/3x3     (2x2, 3x3, 2+4)&#x0a;GET  http://127.0.0.1:8090/api/status         (현재 상태 JSON)
+              </TextBlock>
+            </StackPanel>
+          </Border>
+
+          <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="12">
+            <StackPanel>
+              <DockPanel Margin="0,0,0,10">
+                <Button DockPanel.Dock="Right" Content="통합 로그인 창 열기" Style="{StaticResource MvButtonStyle}" VerticalAlignment="Center" Click="OpenLoginWindow_Click" />
+                <StackPanel Margin="0,0,12,0">
+                  <TextBlock Text="웹 플랫폼 통합 로그인 세션 (WebView2 DPAPI 보호)" FontSize="12" FontWeight="SemiBold" />
+                  <TextBlock Text="비밀번호 자동저장은 보안상 차단되며, 쿠키는 Windows DPAPI로 암호화됩니다." FontSize="11" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                </StackPanel>
+              </DockPanel>
+              <DockPanel>
+                <Button DockPanel.Dock="Right" Content="모든 로그인·쿠키 삭제" Style="{StaticResource MvButtonStyle}" Foreground="{DynamicResource DangerBrush}" VerticalAlignment="Center" Click="ClearWebSession_Click" />
+                <TextBlock Text="공용 PC 사용 후 모든 웹 로그인 세션과 쿠키를 즉시 초기화합니다." FontSize="11" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,12,0" />
+              </DockPanel>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </TabItem>
+    </TabControl>
+
+    <Border Grid.Row="2" Background="{DynamicResource TopbarBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="0,1,0,0" Padding="16,10">
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+        <Button Content="취소" Style="{StaticResource MvButtonStyle}" Margin="0,0,8,0" Click="Cancel_Click" />
+        <Button Content="저장 및 적용" Style="{StaticResource MvAccentButtonStyle}" Width="105" Click="Save_Click" />
+      </StackPanel>
+    </Border>
+  </Grid>
+</Window>

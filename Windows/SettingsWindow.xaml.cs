@@ -1,0 +1,119 @@
+using System.Windows;
+using System.Windows.Controls;
+using MultiViewStudio.Models;
+using MultiViewStudio.Services;
+
+namespace MultiViewStudio.Windows;
+
+public partial class SettingsWindow : Window
+{
+    public AppSettings Settings { get; }
+
+    public SettingsWindow(AppSettings current)
+    {
+        InitializeComponent();
+        Settings = new AppSettings
+        {
+            IsDarkTheme = current.IsDarkTheme,
+            LastLayout = current.LastLayout,
+            LastPresetName = current.LastPresetName,
+            ShowStatsOverlay = current.ShowStatsOverlay,
+            CleanView = current.CleanView,
+            AlwaysOnTop = current.AlwaysOnTop,
+            AudioOutputDeviceId = current.AudioOutputDeviceId,
+            AudioOutputDeviceName = current.AudioOutputDeviceName,
+            EnableGlobalHotkeys = current.EnableGlobalHotkeys,
+            EnableLoudnessNormalize = current.EnableLoudnessNormalize,
+            HardwareDecoder = current.HardwareDecoder,
+            WebMaxQualityMulti = current.WebMaxQualityMulti,
+            LimitMultiViewFpsTo30 = current.LimitMultiViewFpsTo30,
+            PreferOmtPreviewStream = current.PreferOmtPreviewStream,
+            PreferEmbeddedWebView2 = current.PreferEmbeddedWebView2,
+            AutoReconnectSeconds = current.AutoReconnectSeconds,
+            SilenceAlertThresholdDb = current.SilenceAlertThresholdDb,
+            SilenceAlertDurationSec = current.SilenceAlertDurationSec,
+            EnableFreezeAlert = current.EnableFreezeAlert,
+            ShowVuMeters = current.ShowVuMeters,
+            EnableHttpApi = current.EnableHttpApi,
+            HttpApiPort = current.HttpApiPort
+        };
+
+        var devices = AudioDeviceService.GetOutputDevices();
+        AudioDeviceCombo.ItemsSource = devices;
+        AudioDeviceCombo.SelectedItem = devices.FirstOrDefault(d => d.Id == Settings.AudioOutputDeviceId) ?? devices[0];
+
+        GlobalHotkeyCheck.IsChecked = Settings.EnableGlobalHotkeys;
+        LoudnessNormCheck.IsChecked = Settings.EnableLoudnessNormalize;
+
+        foreach (ComboBoxItem item in HwDecCombo.Items)
+        {
+            if (string.Equals(item.Tag as string, Settings.HardwareDecoder, StringComparison.OrdinalIgnoreCase))
+            {
+                HwDecCombo.SelectedItem = item;
+                break;
+            }
+        }
+        if (HwDecCombo.SelectedIndex < 0) HwDecCombo.SelectedIndex = 0;
+
+        LimitFpsCheck.IsChecked = Settings.LimitMultiViewFpsTo30;
+        OmtPreviewPrefCheck.IsChecked = Settings.PreferOmtPreviewStream;
+        PreferEmbeddedWv2Check.IsChecked = Settings.PreferEmbeddedWebView2;
+
+        ReconnectSecInput.Text = Settings.AutoReconnectSeconds.ToString();
+        SilenceDbInput.Text = Settings.SilenceAlertThresholdDb.ToString();
+        FreezeAlertCheck.IsChecked = Settings.EnableFreezeAlert;
+        ShowVuCheck.IsChecked = Settings.ShowVuMeters;
+
+        HttpApiCheck.IsChecked = Settings.EnableHttpApi;
+        HttpPortInput.Text = Settings.HttpApiPort.ToString();
+    }
+
+    private void OpenLoginWindow_Click(object sender, RoutedEventArgs e)
+    {
+        var win = new WebLoginWindow(Settings.PreferEmbeddedWebView2) { Owner = this };
+        win.Show();
+    }
+
+    private async void ClearWebSession_Click(object sender, RoutedEventArgs e)
+    {
+        if (MessageBox.Show("모든 웹 플랫폼(YouTube, X, Facebook, SOOP, Twitch, Kick)의 로그인 세션과 쿠키를 삭제하시겠습니까?",
+            "웹 세션 초기화", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+            return;
+
+        bool cleared = await Engines.WebView2SharedEnvironment.ClearAllWebSessionDataAsync();
+        MessageBox.Show(cleared
+            ? "모든 웹 로그인 세션과 쿠키를 삭제했습니다. 웹 슬롯을 새로고침하면 로그아웃이 적용됩니다."
+            : "활성 웹 슬롯이 없어 즉시 삭제하지 못했습니다. 웹 슬롯을 하나 연 뒤 다시 시도하거나, 앱 종료 후 MultiViewStudio_Data\\WebView2Profile 폴더를 삭제해 주세요.",
+            "웹 세션 초기화", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private void Cancel_Click(object sender, RoutedEventArgs e) => DialogResult = false;
+
+    private void Save_Click(object sender, RoutedEventArgs e)
+    {
+        if (AudioDeviceCombo.SelectedItem is AudioOutputDeviceInfo dev)
+        {
+            Settings.AudioOutputDeviceId = dev.Id;
+            Settings.AudioOutputDeviceName = dev.FriendlyName;
+        }
+        Settings.EnableGlobalHotkeys = GlobalHotkeyCheck.IsChecked == true;
+        Settings.EnableLoudnessNormalize = LoudnessNormCheck.IsChecked == true;
+
+        if (HwDecCombo.SelectedItem is ComboBoxItem hwItem && hwItem.Tag is string hw)
+            Settings.HardwareDecoder = hw;
+
+        Settings.LimitMultiViewFpsTo30 = LimitFpsCheck.IsChecked == true;
+        Settings.PreferOmtPreviewStream = OmtPreviewPrefCheck.IsChecked == true;
+        Settings.PreferEmbeddedWebView2 = PreferEmbeddedWv2Check.IsChecked == true;
+
+        Settings.AutoReconnectSeconds = int.TryParse(ReconnectSecInput.Text, out int rc) ? Math.Max(0, rc) : 3;
+        Settings.SilenceAlertThresholdDb = int.TryParse(SilenceDbInput.Text, out int db) ? db : -50;
+        Settings.EnableFreezeAlert = FreezeAlertCheck.IsChecked == true;
+        Settings.ShowVuMeters = ShowVuCheck.IsChecked == true;
+
+        Settings.EnableHttpApi = HttpApiCheck.IsChecked == true;
+        Settings.HttpApiPort = int.TryParse(HttpPortInput.Text, out int port) && port is >= 1024 and <= 65535 ? port : 8090;
+
+        DialogResult = true;
+    }
+}

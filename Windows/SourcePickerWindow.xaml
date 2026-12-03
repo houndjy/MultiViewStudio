@@ -1,0 +1,161 @@
+<Window x:Class="MultiViewStudio.Windows.SourcePickerWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="소스 설정"
+        Width="660" Height="560"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="CanResizeWithGrip"
+        Background="{DynamicResource PanelBgBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}">
+  <Grid>
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+
+    <!-- Header -->
+    <Border Grid.Row="0" Background="{DynamicResource TopbarBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="0,0,0,1" Padding="16,12">
+      <StackPanel>
+        <TextBlock x:Name="TitleText" Text="CH 1 소스 설정" FontSize="15" FontWeight="Bold" />
+        <TextBlock Text="웹 스트리밍, 프라이빗 프로토콜(OMT/SRT/RTMP), 로컬 영상 파일을 지정합니다." FontSize="12" Foreground="{DynamicResource TextMutedBrush}" Margin="0,2,0,0" />
+      </StackPanel>
+    </Border>
+
+    <!-- Common Name + Audio Gain -->
+    <Grid Grid.Row="1" Margin="16,12,16,8">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*" />
+        <ColumnDefinition Width="16" />
+        <ColumnDefinition Width="*" />
+      </Grid.ColumnDefinitions>
+      <StackPanel Grid.Column="0">
+        <TextBlock Text="표시 이름 (헤더 라벨)" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4" />
+        <TextBox x:Name="NameInput" Style="{StaticResource MvTextBoxStyle}" />
+      </StackPanel>
+      <StackPanel Grid.Column="2">
+        <DockPanel Margin="0,0,0,4">
+          <TextBlock Text="볼륨 보정 (Gain)" FontSize="12" FontWeight="SemiBold" />
+          <TextBlock x:Name="GainLabel" Text="100%" FontSize="12" FontFamily="Consolas" HorizontalAlignment="Right" Foreground="{DynamicResource AccentBrush}" />
+        </DockPanel>
+        <Slider x:Name="GainSlider" Minimum="0" Maximum="200" Value="100" TickFrequency="10" IsSnapToTickEnabled="False" ValueChanged="GainSlider_ValueChanged" Margin="0,4,0,0" />
+      </StackPanel>
+    </Grid>
+
+    <!-- 3-Tab Source Picker -->
+    <TabControl x:Name="SourceTabs" Grid.Row="2" Margin="16,4,16,8" Background="{DynamicResource PanelBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}">
+      <!-- TAB 0: WEB STREAMING -->
+      <TabItem Header="웹 스트리밍">
+        <StackPanel Margin="12" >
+          <TextBlock Text="플랫폼 빠른 선택" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,6" />
+          <WrapPanel Margin="0,0,0,12">
+            <Button Content="YouTube" Style="{StaticResource MvButtonStyle}" Margin="0,0,6,6" Click="WebPreset_Click" Tag="YouTube|https://www.youtube.com/watch?v=" />
+            <Button Content="Twitch" Style="{StaticResource MvButtonStyle}" Margin="0,0,6,6" Click="WebPreset_Click" Tag="Twitch|https://www.twitch.tv/" />
+            <Button Content="SOOP" Style="{StaticResource MvButtonStyle}" Margin="0,0,6,6" Click="WebPreset_Click" Tag="SOOP|https://play.sooplive.co.kr/" />
+            <Button Content="Kick" Style="{StaticResource MvButtonStyle}" Margin="0,0,6,6" Click="WebPreset_Click" Tag="Kick|https://kick.com/" />
+            <Button Content="X (Twitter)" Style="{StaticResource MvButtonStyle}" Margin="0,0,6,6" Click="WebPreset_Click" Tag="X|https://x.com/" />
+            <Button Content="Facebook" Style="{StaticResource MvButtonStyle}" Margin="0,0,6,6" Click="WebPreset_Click" Tag="Facebook|https://www.facebook.com/live/" />
+          </WrapPanel>
+
+          <TextBlock Text="웹 스트림 URL" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4" />
+          <TextBox x:Name="WebUrlInput" Style="{StaticResource MvTextBoxStyle}" FontFamily="Consolas" Margin="0,0,0,12" />
+
+          <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="12">
+            <StackPanel>
+              <CheckBox x:Name="WebCropCheck" Content="웹 UI 크롭(Crop) 모드 적용 (채팅·상단바 숨기고 영상만 꽉 채우기)" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8" />
+              <CheckBox x:Name="WebSessionCheck" Content="공용 WebView2 로그인 세션 유지 (X, Facebook, YouTube, SOOP)" IsChecked="True" Foreground="{DynamicResource TextPrimaryBrush}" />
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </TabItem>
+
+      <!-- TAB 1: PRIVATE PROTOCOLS (OMT / SRT / RTMP) -->
+      <TabItem Header="프라이빗 (OMT / SRT / RTMP)">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel Margin="12">
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+              <RadioButton x:Name="RadioOmt" Content="OMT (LAN 자동탐색)" GroupName="Proto" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,14,0" Checked="ProtoRadio_Changed" />
+              <RadioButton x:Name="RadioSrt" Content="SRT" GroupName="Proto" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,14,0" Checked="ProtoRadio_Changed" />
+              <RadioButton x:Name="RadioRtmp" Content="RTMP" GroupName="Proto" Foreground="{DynamicResource TextPrimaryBrush}" Checked="ProtoRadio_Changed" />
+            </StackPanel>
+
+            <!-- OMT Discovery Box -->
+            <Border x:Name="OmtBox" Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,0,0,10">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,6">
+                  <TextBlock Text="LAN OMT 자동 탐색 (DNS-SD · libomtnet)" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                  <Button DockPanel.Dock="Right" Content="다시 스캔" Style="{StaticResource MvButtonStyle}" Padding="8,2" Click="RescanOmt_Click" />
+                </DockPanel>
+                <ListBox x:Name="OmtSourceList" Height="92" Background="{DynamicResource PanelBgBrush}" Foreground="{DynamicResource TextPrimaryBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" SelectionChanged="OmtSourceList_SelectionChanged" />
+                <CheckBox x:Name="OmtPreviewCheck" Content="저부하 프리뷰 스트림 우선 수신 (다채널 모니터링 추천)" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,8,0,0" />
+              </StackPanel>
+            </Border>
+
+            <TextBlock Text="스트림 주소 (URI / OMT 이름)" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4" />
+            <TextBox x:Name="PrivateUrlInput" Style="{StaticResource MvTextBoxStyle}" FontFamily="Consolas" Margin="0,0,0,10" />
+
+            <!-- SRT Extra Options -->
+            <Grid x:Name="SrtBox" Visibility="Collapsed">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="10" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="10" />
+                <ColumnDefinition Width="*" />
+              </Grid.ColumnDefinitions>
+              <StackPanel Grid.Column="0">
+                <TextBlock Text="Latency (ms)" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,3" />
+                <TextBox x:Name="SrtLatencyInput" Style="{StaticResource MvTextBoxStyle}" Text="120" FontFamily="Consolas" />
+              </StackPanel>
+              <StackPanel Grid.Column="2">
+                <TextBlock Text="Stream ID" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,3" />
+                <TextBox x:Name="SrtStreamIdInput" Style="{StaticResource MvTextBoxStyle}" FontFamily="Consolas" />
+              </StackPanel>
+              <StackPanel Grid.Column="4">
+                <TextBlock Text="Passphrase" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,0,3" />
+                <TextBox x:Name="SrtPassphraseInput" Style="{StaticResource MvTextBoxStyle}" FontFamily="Consolas" />
+              </StackPanel>
+            </Grid>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+
+      <!-- TAB 2: LOCAL VIDEO FILE -->
+      <TabItem Header="로컬 영상 파일">
+        <StackPanel Margin="12">
+          <TextBlock Text="감시 폴더 (슬롯 하단 드롭다운 목록 연동)" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4" />
+          <DockPanel Margin="0,0,0,12">
+            <Button DockPanel.Dock="Right" Content="폴더 선택" Style="{StaticResource MvButtonStyle}" Margin="6,0,0,0" Click="BrowseFolder_Click" />
+            <TextBox x:Name="LocalFolderInput" Style="{StaticResource MvTextBoxStyle}" FontFamily="Consolas" />
+          </DockPanel>
+
+          <TextBlock Text="재생할 로컬 영상 파일 경로" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4" />
+          <DockPanel Margin="0,0,0,12">
+            <Button DockPanel.Dock="Right" Content="파일 찾기" Style="{StaticResource MvButtonStyle}" Margin="6,0,0,0" Click="BrowseVideo_Click" />
+            <TextBox x:Name="LocalFileInput" Style="{StaticResource MvTextBoxStyle}" FontFamily="Consolas" />
+          </DockPanel>
+
+          <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="12">
+            <StackPanel>
+              <CheckBox x:Name="LocalLoopCheck" Content="무한 반복 재생 (Loop)" IsChecked="True" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8" />
+              <TextBlock Text="팁: 메인 화면에서 탐색기의 영상 파일(MP4/MOV/MKV/TS 등)을 원하는 슬롯으로 바로 드래그 앤 드롭해도 재생됩니다."
+                         FontSize="11" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" />
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </TabItem>
+    </TabControl>
+
+    <!-- Footer Buttons -->
+    <Border Grid.Row="3" Background="{DynamicResource TopbarBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="0,1,0,0" Padding="16,10">
+      <DockPanel>
+        <Button DockPanel.Dock="Left" Content="슬롯 비우기" Style="{StaticResource MvButtonStyle}" Foreground="{DynamicResource DangerBrush}" Click="ClearSlot_Click" />
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
+          <Button Content="취소" Style="{StaticResource MvButtonStyle}" Margin="0,0,8,0" Click="Cancel_Click" />
+          <Button Content="적용" Style="{StaticResource MvAccentButtonStyle}" Width="88" Click="Apply_Click" />
+        </StackPanel>
+      </DockPanel>
+    </Border>
+  </Grid>
+</Window>

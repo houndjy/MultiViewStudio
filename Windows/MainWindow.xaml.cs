@@ -1,0 +1,647 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Threading;
+using MultiViewStudio.Controls;
+using MultiViewStudio.Models;
+using MultiViewStudio.Services;
+
+namespace MultiViewStudio.Windows;
+
+public partial class MainWindow : Window
+{
+    private AppSettings _settings;
+    private List<PresetProfile> _presets;
+    private PresetProfile _currentPreset;
+    private LayoutMode _layout;
+    private int? _maximizedSlotIndex;
+    private int _targetedSlotIndex;
+    private readonly HashSet<int> _activeAudioSlots = new();
+    private readonly MultiviewSlotControl[] _slotControls = new MultiviewSlotControl[9];
+
+    private readonly GlobalHotkeyService _hotkeyService = new();
+    private readonly HttpControlServer _httpServer = new();
+    private readonly SystemMonitorService _sysMonitor = new();
+    private readonly DispatcherTimer _perfTimer;
+    private readonly DispatcherTimer _toastTimer;
+    private bool _suppressPresetChange;
+    private bool _isFullscreen;
+    private readonly bool _isSecondary;
+
+    public MainWindow(bool isSecondary = false)
+    {
+        _isSecondary = isSecondary;
+        InitializeComponent();
+        if (_isSecondary)
+            Title = "MultiView Studio — 보조 모니터 창";
+
+        _settings = PresetService.LoadSettings();
+        _presets = PresetService.LoadPresets();
+        _currentPreset = _presets.FirstOrDefault(p => p.Name == _settings.LastPresetName) ?? _presets[0];
+        _currentPreset.EnsureNineSlots();
+        _layout = NormalizeLayout(_settings.LastLayout);
+        Topmost = _settings.AlwaysOnTop;
+
+        // Create 9 persistent slot controls so switching layouts doesn't drop running streams
+        for (int i = 0; i < 9; i++)
+        {
+            var ctrl = new MultiviewSlotControl { Margin = new Thickness(3) };
+            ctrl.AudioToggleRequested += OnSlotAudioToggle;
+            ctrl.SourceConfigRequested += OnSlotConfigRequested;
+            ctrl.MaximizeToggleRequested += OnSlotMaximizeToggle;
+            ctrl.SlotSwapRequested += OnSlotSwapRequested;
+            ctrl.NameChanged += OnSlotNameChanged;
+            ctrl.UrlEdited += OnSlotUrlEdited;
+            ctrl.LocalFileDropped += OnLocalFileDropped;
+            ctrl.WebShortcutReceived += OnWebShortcutReceived;
+            ctrl.SlotTargeted += idx => _targetedSlotIndex = idx;
+            _slotControls[i] = ctrl;
+        }
+
+        _perfTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.2) };
+        _perfTimer.Tick += (_, _) =>
+        {
+            var (cpu, ram, net) = _sysMonitor.Sample();
+            StatusPerf.Text = $"CPU {cpu:F0}%  |  RAM {ram:F2} GB  |  NET {net:F1} Mbps";
+        };
+
+        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        _toastTimer.Tick += (_, _) =>
+        {
+            ToastText.Text = "";
+            _toastTimer.Stop();
+        };
+
+        Loaded += MainWindow_Loaded;
+        Closed += MainWindow_Closed;
+    }
+
+    private void MainWindow_Loaded(object sender, RoutedEventArgs e)
+    {
+        BindPresetDropdown();
+        BindAllSlotsToCurrentPreset();
+        RebuildGridLayout();
+        UpdateToolbarVisuals();
+
+        // Only primary window registers system-wide hotkeys and HTTP control server
+        if (!_isSecondary)
+        {
+            _hotkeyService.SlotAudioTriggered += idx => Dispatcher.Invoke(() => OnSlotAudioToggle(idx, false));
+            _hotkeyService.MuteAllTriggered += () => Dispatcher.Invoke(MuteAll);
+            _hotkeyService.Attach(this, _settings.EnableGlobalHotkeys);
+            ConfigureHttpApi();
+        }
+        UpdateStatusBar();
+        _perfTimer.Start();
+    }
+
+    private void MainWindow_Closed(object? sender, EventArgs e)
+    {
+        _perfTimer.Stop();
+        _hotkeyService.Dispose();
+        _httpServer.Dispose();
+        foreach (var ctrl in _slotControls) ctrl.Dispose();
+        SaveState();
+    }
+
+    private void ConfigureHttpApi()
+    {
+        _httpServer.OnGetStatus = () => Dispatcher.Invoke(() => new
+        {
+            preset = _currentPreset.Name,
+            layout = _layout.ToString(),
+            activeAudioChannels = _activeAudioSlots.OrderBy(i => i).Select(i => i + 1).ToArray(),
+            slots = _currentPreset.Slots.Select(s => new { ch = s.Index + 1, s.Name, kind = s.Kind.ToString(), s.Url }).ToArray()
+        });
+        _httpServer.OnSelectAudio = (idx, multi) => Dispatcher.Invoke(() => OnSlotAudioToggle(idx, multi));
+        _httpServer.OnMuteAll = () => Dispatcher.Invoke(MuteAll);
+        _httpServer.OnSetLayout = mode => Dispatcher.Invoke(() => SetLayout(mode));
+        _httpServer.OnSyncAll = () => Dispatcher.Invoke(SyncAll);
+        _httpServer.OnLoadPreset = name => Dispatcher.Invoke(() =>
+        {
+            var found = _presets.FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (found != null) SelectPreset(found);
+        });
+
+        if (_settings.EnableHttpApi) _httpServer.Start(_settings.HttpApiPort);
+        else _httpServer.Stop();
+    }
+
+    private void BindPresetDropdown()
+    {
+        _suppressPresetChange = true;
+        PresetCombo.ItemsSource = null;
+        PresetCombo.ItemsSource = _presets;
+        PresetCombo.SelectedItem = _currentPreset;
+        _suppressPresetChange = false;
+    }
+
+    private void BindAllSlotsToCurrentPreset()
+    {
+        _currentPreset.EnsureNineSlots();
+        for (int i = 0; i < 9; i++)
+        {
+            _slotControls[i].Bind(i, _currentPreset.Slots[i], _settings, _activeAudioSlots.Contains(i), _maximizedSlotIndex == i);
+        }
+    }
+
+    private static LayoutMode NormalizeLayout(LayoutMode mode) => mode switch
+    {
+        LayoutMode.Grid2x2 => LayoutMode.Grid2x2,
+        LayoutMode.Grid3x3 => LayoutMode.Grid3x3,
+        LayoutMode.Top2Bottom4 => LayoutMode.Top2Bottom4,
+        LayoutMode.Main1Plus5 or LayoutMode.Main1Plus7 => LayoutMode.Top2Bottom4,
+        _ => LayoutMode.Grid2x2
+    };
+
+    private static int GetVisibleSlotCount(LayoutMode mode) => NormalizeLayout(mode) switch
+    {
+        LayoutMode.Grid2x2 => 4,
+        LayoutMode.Grid3x3 => 9,
+        LayoutMode.Top2Bottom4 => 6,
+        _ => 9
+    };
+
+    private void RebuildGridLayout()
+    {
+        MultiviewGrid.Children.Clear();
+        MultiviewGrid.RowDefinitions.Clear();
+        MultiviewGrid.ColumnDefinitions.Clear();
+
+        if (_maximizedSlotIndex is int maxIdx)
+        {
+            MultiviewGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            MultiviewGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var ctrl = _slotControls[maxIdx];
+            Grid.SetRow(ctrl, 0);
+            Grid.SetColumn(ctrl, 0);
+            Grid.SetRowSpan(ctrl, 1);
+            Grid.SetColumnSpan(ctrl, 1);
+            MultiviewGrid.Children.Add(ctrl);
+            ctrl.UpdateViewFlags(_settings, _activeAudioSlots.Contains(maxIdx), true);
+            UpdateToolbarVisuals();
+            return;
+        }
+
+        _layout = NormalizeLayout(_layout);
+
+        switch (_layout)
+        {
+            case LayoutMode.Grid2x2:
+                AddGridTracks(2, 2);
+                for (int i = 0; i < 4; i++) PlaceSlot(i, i / 2, i % 2);
+                break;
+
+            case LayoutMode.Grid3x3:
+                AddGridTracks(3, 3);
+                for (int i = 0; i < 9; i++) PlaceSlot(i, i / 3, i % 3);
+                break;
+
+            case LayoutMode.Top2Bottom4:
+                // Top row (2* height): 2 large slots; Bottom row (1* height): 4 small slots
+                MultiviewGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(2, GridUnitType.Star) });
+                MultiviewGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+                for (int c = 0; c < 4; c++)
+                    MultiviewGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                PlaceSlot(0, 0, 0, rowSpan: 1, colSpan: 2);
+                PlaceSlot(1, 0, 2, rowSpan: 1, colSpan: 2);
+                PlaceSlot(2, 1, 0);
+                PlaceSlot(3, 1, 1);
+                PlaceSlot(4, 1, 2);
+                PlaceSlot(5, 1, 3);
+                break;
+        }
+
+        UpdateToolbarVisuals();
+    }
+
+    private void AddGridTracks(int rows, int cols)
+    {
+        for (int r = 0; r < rows; r++)
+            MultiviewGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        for (int c = 0; c < cols; c++)
+            MultiviewGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+    }
+
+    private void PlaceSlot(int index, int row, int col, int rowSpan = 1, int colSpan = 1)
+    {
+        var ctrl = _slotControls[index];
+        Grid.SetRow(ctrl, row);
+        Grid.SetColumn(ctrl, col);
+        Grid.SetRowSpan(ctrl, rowSpan);
+        Grid.SetColumnSpan(ctrl, colSpan);
+        MultiviewGrid.Children.Add(ctrl);
+        ctrl.UpdateViewFlags(_settings, _activeAudioSlots.Contains(index), false);
+    }
+
+    private void UpdateToolbarVisuals()
+    {
+        Style normal = (Style)FindResource("MvButtonStyle");
+        Style active = (Style)FindResource("MvAccentButtonStyle");
+
+        BtnLayout2x2.Style = (_maximizedSlotIndex == null && _layout == LayoutMode.Grid2x2) ? active : normal;
+        BtnLayout3x3.Style = (_maximizedSlotIndex == null && _layout == LayoutMode.Grid3x3) ? active : normal;
+        BtnLayout2p4.Style = (_maximizedSlotIndex == null && _layout == LayoutMode.Top2Bottom4) ? active : normal;
+
+        BtnStats.Style = _settings.ShowStatsOverlay ? active : normal;
+        BtnClean.Style = _settings.CleanView ? active : normal;
+        BtnPin.Style = _settings.AlwaysOnTop ? active : normal;
+        BtnTheme.Content = _settings.IsDarkTheme ? "☀️ Light" : "🌙 Dark";
+
+        UpdateAudioPill();
+    }
+
+    private void UpdateAudioPill()
+    {
+        if (_activeAudioSlots.Count == 0)
+        {
+            AudioStatusText.Text = "🔇 전체 음소거";
+            AudioStatusPill.SetResourceReference(Border.BackgroundProperty, "ButtonBgBrush");
+            AudioStatusPill.SetResourceReference(Border.BorderBrushProperty, "BorderBrushTheme");
+        }
+        else if (_activeAudioSlots.Count == 1)
+        {
+            int idx = _activeAudioSlots.First();
+            AudioStatusText.Text = $"🔊 CH {idx + 1}: {_currentPreset.Slots[idx].Name}";
+            AudioStatusPill.SetResourceReference(Border.BackgroundProperty, "AudioActiveSoftBrush");
+            AudioStatusPill.SetResourceReference(Border.BorderBrushProperty, "AudioActiveBrush");
+        }
+        else
+        {
+            var nums = string.Join(", ", _activeAudioSlots.OrderBy(i => i).Select(i => i + 1));
+            AudioStatusText.Text = $"🔊 멀티 청취: CH {nums}";
+            AudioStatusPill.SetResourceReference(Border.BackgroundProperty, "AudioActiveSoftBrush");
+            AudioStatusPill.SetResourceReference(Border.BorderBrushProperty, "AudioActiveBrush");
+        }
+    }
+
+    private void UpdateStatusBar()
+    {
+        StatusAudioDevice.Text = _settings.AudioOutputDeviceName;
+        StatusHotkey.Text = _settings.EnableGlobalHotkeys ? "ON (Alt+1~9)" : "OFF";
+        StatusApi.Text = _httpServer.IsRunning ? $"HTTP :{_httpServer.Port} 활성" : "OFF";
+    }
+
+    private void ShowToast(string msg)
+    {
+        ToastText.Text = $"• {msg}";
+        _toastTimer.Stop();
+        _toastTimer.Start();
+    }
+
+    private void SaveState()
+    {
+        _settings.LastLayout = _layout;
+        _settings.LastPresetName = _currentPreset.Name;
+        _currentPreset.Layout = _layout;
+        PresetService.SaveSettings(_settings);
+        PresetService.SavePresets(_presets);
+    }
+
+    // ================= SLOT CALLBACKS =================
+    private void OnSlotAudioToggle(int slotIndex, bool multi)
+    {
+        if (slotIndex < 0 || slotIndex >= 9) return;
+        int visible = GetVisibleSlotCount(_layout);
+        if (_maximizedSlotIndex == null && slotIndex >= visible) return;
+        _targetedSlotIndex = slotIndex;
+
+        if (multi)
+        {
+            if (!_activeAudioSlots.Add(slotIndex))
+                _activeAudioSlots.Remove(slotIndex);
+        }
+        else
+        {
+            if (_activeAudioSlots.Count == 1 && _activeAudioSlots.Contains(slotIndex))
+            {
+                _activeAudioSlots.Clear();
+                ShowToast("전체 음소거");
+            }
+            else
+            {
+                _activeAudioSlots.Clear();
+                _activeAudioSlots.Add(slotIndex);
+                ShowToast($"CH {slotIndex + 1} ({_currentPreset.Slots[slotIndex].Name}) 오디오 솔로 출력");
+            }
+        }
+
+        for (int i = 0; i < 9; i++)
+            _slotControls[i].UpdateViewFlags(_settings, _activeAudioSlots.Contains(i), _maximizedSlotIndex == i);
+
+        UpdateAudioPill();
+    }
+
+    private void OnSlotConfigRequested(int slotIndex)
+    {
+        var dlg = new SourcePickerWindow(slotIndex, _currentPreset.Slots[slotIndex]) { Owner = this };
+        if (dlg.ShowDialog() == true)
+        {
+            _currentPreset.Slots[slotIndex] = dlg.ResultConfig;
+            _currentPreset.Slots[slotIndex].Index = slotIndex;
+            _slotControls[slotIndex].Bind(slotIndex, _currentPreset.Slots[slotIndex], _settings, _activeAudioSlots.Contains(slotIndex), _maximizedSlotIndex == slotIndex);
+            UpdateAudioPill();
+            SaveState();
+            ShowToast($"CH {slotIndex + 1} 소스 설정 적용 완료");
+        }
+    }
+
+    private void OnSlotMaximizeToggle(int slotIndex)
+    {
+        _targetedSlotIndex = slotIndex;
+        _maximizedSlotIndex = _maximizedSlotIndex == slotIndex ? null : slotIndex;
+        RebuildGridLayout();
+    }
+
+    private void ToggleTabMaximize(int preferredSlot)
+    {
+        if (_maximizedSlotIndex != null)
+        {
+            _maximizedSlotIndex = null;
+            RebuildGridLayout();
+            ShowToast("멀티뷰 그리드로 복귀");
+            return;
+        }
+        int visible = GetVisibleSlotCount(_layout);
+        int target = preferredSlot >= 0 && preferredSlot < visible ? preferredSlot : 0;
+        _targetedSlotIndex = target;
+        _maximizedSlotIndex = target;
+        RebuildGridLayout();
+        ShowToast($"CH {target + 1} ({_currentPreset.Slots[target].Name}) 전체 확대 (Tab/ESC 복귀)");
+    }
+
+    private void OnSlotSwapRequested(int fromIdx, int toIdx)
+    {
+        (_currentPreset.Slots[fromIdx], _currentPreset.Slots[toIdx]) = (_currentPreset.Slots[toIdx], _currentPreset.Slots[fromIdx]);
+        _currentPreset.Slots[fromIdx].Index = fromIdx;
+        _currentPreset.Slots[toIdx].Index = toIdx;
+
+        bool fromAudio = _activeAudioSlots.Contains(fromIdx);
+        bool toAudio = _activeAudioSlots.Contains(toIdx);
+        _activeAudioSlots.Remove(fromIdx);
+        _activeAudioSlots.Remove(toIdx);
+        if (fromAudio) _activeAudioSlots.Add(toIdx);
+        if (toAudio) _activeAudioSlots.Add(fromIdx);
+
+        _slotControls[fromIdx].Bind(fromIdx, _currentPreset.Slots[fromIdx], _settings, _activeAudioSlots.Contains(fromIdx), _maximizedSlotIndex == fromIdx);
+        _slotControls[toIdx].Bind(toIdx, _currentPreset.Slots[toIdx], _settings, _activeAudioSlots.Contains(toIdx), _maximizedSlotIndex == toIdx);
+        UpdateAudioPill();
+        SaveState();
+        ShowToast($"CH {fromIdx + 1} ↔ CH {toIdx + 1} 위치 스왑 완료");
+    }
+
+    private void OnSlotNameChanged(int slotIndex, string newName)
+    {
+        _currentPreset.Slots[slotIndex].Name = newName;
+        UpdateAudioPill();
+        SaveState();
+        ShowToast($"CH {slotIndex + 1} 이름 변경: {newName}");
+    }
+
+    private void OnSlotUrlEdited(int slotIndex, string newUrl)
+    {
+        SaveState();
+        ShowToast($"CH {slotIndex + 1} 주소 변경 적용");
+    }
+
+    private void OnLocalFileDropped(int slotIndex, string filePath)
+    {
+        var slot = _currentPreset.Slots[slotIndex];
+        slot.Kind = SourceKind.Local;
+        slot.PlatformLabel = "LOCAL";
+        slot.Url = filePath;
+        slot.LocalWatchFolder = Path.GetDirectoryName(filePath) ?? slot.LocalWatchFolder;
+        if (slot.Name.StartsWith("CH ") || slot.Name == "빈 슬롯")
+            slot.Name = Path.GetFileNameWithoutExtension(filePath);
+
+        _slotControls[slotIndex].Bind(slotIndex, slot, _settings, _activeAudioSlots.Contains(slotIndex), _maximizedSlotIndex == slotIndex);
+        SaveState();
+        ShowToast($"CH {slotIndex + 1} 로컬 영상 로드: {Path.GetFileName(filePath)}");
+    }
+
+    // ================= TOOLBAR & KEYBOARD =================
+    private void SetLayout(LayoutMode mode)
+    {
+        _layout = NormalizeLayout(mode);
+        _maximizedSlotIndex = null;
+        RebuildGridLayout();
+        SaveState();
+    }
+
+    private void SelectPreset(PresetProfile preset)
+    {
+        _currentPreset = preset;
+        _currentPreset.EnsureNineSlots();
+        _layout = NormalizeLayout(_currentPreset.Layout);
+        _maximizedSlotIndex = null;
+        BindPresetDropdown();
+        BindAllSlotsToCurrentPreset();
+        RebuildGridLayout();
+        ShowToast($"프리셋 불러오기: {_currentPreset.Name}");
+    }
+
+    private void MuteAll()
+    {
+        _activeAudioSlots.Clear();
+        for (int i = 0; i < 9; i++)
+            _slotControls[i].UpdateViewFlags(_settings, false, _maximizedSlotIndex == i);
+        UpdateAudioPill();
+        ShowToast("전체 음소거");
+    }
+
+    private void SyncAll()
+    {
+        int visible = GetVisibleSlotCount(_layout);
+        for (int i = 0; i < visible; i++)
+            _slotControls[i].SyncToLiveOrReload();
+        ShowToast("모든 라이브 스트림 동기화/새로고침 실행");
+    }
+
+    private void PresetCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressPresetChange) return;
+        if (PresetCombo.SelectedItem is PresetProfile p) SelectPreset(p);
+    }
+
+    private void SavePreset_Click(object sender, RoutedEventArgs e)
+    {
+        SaveState();
+        ShowToast($"프리셋 '{_currentPreset.Name}' 저장 완료");
+    }
+
+    private void ManagePresets_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new PresetManagerWindow(_presets, _currentPreset) { Owner = this };
+        dlg.ShowDialog();
+        if (!_presets.Contains(_currentPreset))
+            _currentPreset = _presets.First();
+        if (dlg.SelectedPreset != null && _presets.Contains(dlg.SelectedPreset))
+            _currentPreset = dlg.SelectedPreset;
+        SelectPreset(_currentPreset);
+        SaveState();
+    }
+
+    private void NewWindow_Click(object sender, RoutedEventArgs e)
+    {
+        var win = new MainWindow(isSecondary: true);
+        win.Show();
+        ShowToast("보조 모니터용 새 멀티뷰 창을 열었습니다");
+    }
+
+    private void LayoutBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button btn && btn.Tag is string tag && Enum.TryParse<LayoutMode>(tag, out var mode))
+            SetLayout(mode);
+    }
+
+    private void MuteAll_Click(object sender, RoutedEventArgs e) => MuteAll();
+
+    private void ToggleStats_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.ShowStatsOverlay = !_settings.ShowStatsOverlay;
+        RefreshAllSlotFlags();
+        SaveState();
+    }
+
+    private void ToggleClean_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.CleanView = !_settings.CleanView;
+        RefreshAllSlotFlags();
+        SaveState();
+        ShowToast(_settings.CleanView ? "클린뷰 ON (H 키로 복귀)" : "클린뷰 OFF");
+    }
+
+    private void SyncAll_Click(object sender, RoutedEventArgs e) => SyncAll();
+
+    private void TogglePin_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.AlwaysOnTop = !_settings.AlwaysOnTop;
+        Topmost = _settings.AlwaysOnTop;
+        UpdateToolbarVisuals();
+        SaveState();
+    }
+
+    private void ToggleTheme_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.IsDarkTheme = !_settings.IsDarkTheme;
+        App.ApplyTheme(_settings.IsDarkTheme);
+        RefreshAllSlotFlags();
+        SaveState();
+        ShowToast(_settings.IsDarkTheme ? "Dark 모드 적용" : "Light 모드 적용");
+    }
+
+    private void OpenSettings_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new SettingsWindow(_settings) { Owner = this };
+        if (dlg.ShowDialog() == true)
+        {
+            _settings = dlg.Settings;
+            _hotkeyService.SetEnabled(_settings.EnableGlobalHotkeys);
+            ConfigureHttpApi();
+            RefreshAllSlotFlags();
+            UpdateStatusBar();
+            SaveState();
+            ShowToast("환경 설정이 적용되었습니다");
+        }
+    }
+
+    private void RefreshAllSlotFlags()
+    {
+        for (int i = 0; i < 9; i++)
+            _slotControls[i].UpdateViewFlags(_settings, _activeAudioSlots.Contains(i), _maximizedSlotIndex == i);
+        UpdateToolbarVisuals();
+    }
+
+    private void OnWebShortcutReceived(int sourceSlotIndex, string action, int index)
+    {
+        _targetedSlotIndex = sourceSlotIndex;
+        switch (action)
+        {
+            case "solo" when index >= 0:
+                OnSlotAudioToggle(index, false);
+                break;
+            case "multi" when index >= 0:
+                OnSlotAudioToggle(index, true);
+                break;
+            case "mute":
+                MuteAll();
+                break;
+            case "clean":
+                ToggleClean_Click(this, new RoutedEventArgs());
+                break;
+            case "tab_maximize":
+                ToggleTabMaximize(sourceSlotIndex);
+                break;
+            case "fullscreen":
+                _isFullscreen = !_isFullscreen;
+                WindowStyle = _isFullscreen ? WindowStyle.None : WindowStyle.SingleBorderWindow;
+                WindowState = _isFullscreen ? WindowState.Maximized : WindowState.Normal;
+                break;
+            case "escape":
+                if (_maximizedSlotIndex != null)
+                {
+                    _maximizedSlotIndex = null;
+                    RebuildGridLayout();
+                }
+                break;
+        }
+    }
+
+    private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        // Ignore shortcuts while typing in any TextBox or ComboBox
+        if (Keyboard.FocusedElement is TextBox || _slotControls.Any(c => c.IsEditingName))
+            return;
+
+        if (e.Key == Key.Tab && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            ToggleTabMaximize(_targetedSlotIndex);
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.Escape && _maximizedSlotIndex != null)
+        {
+            _maximizedSlotIndex = null;
+            RebuildGridLayout();
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.F11)
+        {
+            _isFullscreen = !_isFullscreen;
+            WindowStyle = _isFullscreen ? WindowStyle.None : WindowStyle.SingleBorderWindow;
+            WindowState = _isFullscreen ? WindowState.Maximized : WindowState.Normal;
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.H)
+        {
+            ToggleClean_Click(this, new RoutedEventArgs());
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.M)
+        {
+            MuteAll();
+            e.Handled = true;
+            return;
+        }
+
+        // Number keys 1..9 & Numpad 1..9 -> Audio Solo / Shift+Multi
+        int slotIdx = e.Key switch
+        {
+            >= Key.D1 and <= Key.D9 => (int)(e.Key - Key.D1),
+            >= Key.NumPad1 and <= Key.NumPad9 => (int)(e.Key - Key.NumPad1),
+            _ => -1
+        };
+
+        if (slotIdx >= 0)
+        {
+            bool multi = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
+            OnSlotAudioToggle(slotIdx, multi);
+            e.Handled = true;
+        }
+    }
+}

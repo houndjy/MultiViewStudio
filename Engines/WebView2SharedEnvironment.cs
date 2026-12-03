@@ -1,0 +1,253 @@
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
+using MultiViewStudio.Services;
+
+namespace MultiViewStudio.Engines;
+
+public static class WebView2SharedEnvironment
+{
+    private static readonly SemaphoreSlim InitLock = new(1, 1);
+    private static CoreWebView2Environment? _env;
+    private static CoreWebView2? _lastActiveCore;
+
+    public static void ApplySecuritySettings(CoreWebView2 core)
+    {
+        _lastActiveCore = core;
+        try
+        {
+            core.Settings.IsPasswordAutosaveEnabled = false;
+            core.Settings.IsGeneralAutofillEnabled = false;
+        }
+        catch { }
+    }
+
+    public static async Task<bool> ClearAllWebSessionDataAsync()
+    {
+        try
+        {
+            if (_lastActiveCore?.Profile != null)
+            {
+                await _lastActiveCore.Profile.ClearBrowsingDataAsync(
+                    CoreWebView2BrowsingDataKinds.Cookies |
+                    CoreWebView2BrowsingDataKinds.LocalStorage |
+                    CoreWebView2BrowsingDataKinds.IndexedDb |
+                    CoreWebView2BrowsingDataKinds.PasswordAutosave |
+                    CoreWebView2BrowsingDataKinds.GeneralAutofill |
+                    CoreWebView2BrowsingDataKinds.CacheStorage);
+                return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    public static async Task<CoreWebView2Environment> GetOrCreateAsync(bool preferEmbedded)
+    {
+        if (_env != null) return _env;
+
+        await InitLock.WaitAsync();
+        try
+        {
+            if (_env != null) return _env;
+
+            string? runtimeDir = EmbeddedRuntimeExtractor.GetExtractedWebView2ExecutableFolder();
+            if (runtimeDir == null && preferEmbedded)
+            {
+                runtimeDir = await EmbeddedRuntimeExtractor.EnsureWebView2RuntimeAsync(true);
+            }
+
+            var options = new CoreWebView2EnvironmentOptions
+            {
+                AdditionalBrowserArguments = "--autoplay-policy=no-user-gesture-required --disable-features=PreloadMediaEngagementData"
+            };
+
+            _env = await CoreWebView2Environment.CreateAsync(
+                runtimeDir,
+                EmbeddedRuntimeExtractor.WebView2UserDataDir,
+                options);
+            return _env;
+        }
+        finally
+        {
+            InitLock.Release();
+        }
+    }
+
+    public static async Task InstallShortcutInterceptorAsync(CoreWebView2 core)
+    {
+        const string script = """
+            (() => {
+              if (window.__mvShortcutHooked) return;
+              window.__mvShortcutHooked = true;
+
+              function isEditableTarget(el) {
+                if (!el) return false;
+                const tag = el.tagName;
+                if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+                if (el.isContentEditable) return true;
+                if (el.getAttribute && el.getAttribute('role') === 'textbox') return true;
+                return false;
+              }
+
+              function matchShortcut(e) {
+                if (e.ctrlKey || e.altKey || e.metaKey) return null;
+                if (isEditableTarget(document.activeElement) || isEditableTarget(e.target)) return null;
+
+                const code = e.code || '';
+                if (/^Digit[1-9]$/.test(code)) {
+                  const num = parseInt(code.slice(5), 10);
+                  return { type: 'mv_shortcut', action: e.shiftKey ? 'multi' : 'solo', index: num - 1 };
+                }
+                if (/^Numpad[1-9]$/.test(code)) {
+                  const num = parseInt(code.slice(6), 10);
+                  return { type: 'mv_shortcut', action: e.shiftKey ? 'multi' : 'solo', index: num - 1 };
+                }
+                if (!e.shiftKey && code === 'KeyM') return { type: 'mv_shortcut', action: 'mute' };
+                if (!e.shiftKey && code === 'KeyH') return { type: 'mv_shortcut', action: 'clean' };
+                if (!e.shiftKey && code === 'Tab') return { type: 'mv_shortcut', action: 'tab_maximize' };
+                if (code === 'F11') return { type: 'mv_shortcut', action: 'fullscreen' };
+                if (code === 'Escape') return { type: 'mv_shortcut', action: 'escape' };
+                return null;
+              }
+
+              // Report slot targeting when user clicks/focuses inside a web slot
+              window.addEventListener('pointerdown', () => {
+                try {
+                  if (window.chrome && window.chrome.webview) {
+                    window.chrome.webview.postMessage(JSON.stringify({ type: 'mv_slot_focus' }));
+                  }
+                } catch {}
+              }, true);
+
+              window.addEventListener('keydown', (e) => {
+                const msg = matchShortcut(e);
+                if (!msg) return;
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                e.stopPropagation();
+                try {
+                  if (window.chrome && window.chrome.webview) {
+                    window.chrome.webview.postMessage(JSON.stringify(msg));
+                  }
+                } catch {}
+              }, true);
+
+              window.addEventListener('keypress', (e) => {
+                if (matchShortcut(e)) {
+                  e.preventDefault();
+                  e.stopImmediatePropagation();
+                  e.stopPropagation();
+                }
+              }, true);
+
+              window.addEventListener('keyup', (e) => {
+                if (matchShortcut(e)) {
+                  e.preventDefault();
+                  e.stopImmediatePropagation();
+                  e.stopPropagation();
+                }
+              }, true);
+            })();
+            """;
+
+        try { await core.AddScriptToExecuteOnDocumentCreatedAsync(script); } catch { }
+    }
+
+    public static async Task ApplyCropAndGainAsync(WebView2 webView, bool cropEnabled, int gainPercent)
+    {
+        if (webView.CoreWebView2 == null) return;
+
+        double gain = Math.Clamp(gainPercent, 0, 200) / 100.0;
+        string script = $$"""
+            (() => {
+              const cropOn = {{(cropEnabled ? "true" : "false")}};
+              const gainVal = {{gain.ToString(System.Globalization.CultureInfo.InvariantCulture)}};
+
+              // 1. Web UI Crop Mode: isolate main <video> to fill viewport
+              const styleId = '__mv_crop_style__';
+              let styleEl = document.getElementById(styleId);
+              if (cropOn) {
+                if (!styleEl) {
+                  styleEl = document.createElement('style');
+                  styleEl.id = styleId;
+                  document.head.appendChild(styleEl);
+                }
+                styleEl.textContent = `
+                  html, body { overflow: hidden !important; background: #000 !important; margin: 0 !important; padding: 0 !important; }
+                  video.__mv_target_video__ {
+                    position: fixed !important;
+                    inset: 0 !important;
+                    width: 100vw !important;
+                    height: 100vh !important;
+                    max-width: 100vw !important;
+                    max-height: 100vh !important;
+                    object-fit: contain !important;
+                    z-index: 2147483647 !important;
+                    background: #000 !important;
+                  }
+                `;
+                let bestVideo = null;
+                let bestArea = 0;
+                document.querySelectorAll('video').forEach(v => {
+                  v.classList.remove('__mv_target_video__');
+                  const r = v.getBoundingClientRect();
+                  const area = (r.width || v.videoWidth || 1) * (r.height || v.videoHeight || 1);
+                  if (area > bestArea) { bestArea = area; bestVideo = v; }
+                });
+                if (bestVideo) bestVideo.classList.add('__mv_target_video__');
+              } else if (styleEl) {
+                styleEl.remove();
+                document.querySelectorAll('video.__mv_target_video__').forEach(v => v.classList.remove('__mv_target_video__'));
+              }
+
+              // 2. Apply volume gain (0~1 direct, >1 via WebAudio GainNode if permitted)
+              document.querySelectorAll('video, audio').forEach(m => {
+                try {
+                  m.muted = false;
+                  m.volume = Math.min(1.0, gainVal);
+                  if (gainVal > 1.0 && !m.__mvGainNode) {
+                    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+                    const src = ctx.createMediaElementSource(m);
+                    const g = ctx.createGain();
+                    src.connect(g);
+                    g.connect(ctx.destination);
+                    m.__mvGainNode = g;
+                  }
+                  if (m.__mvGainNode) {
+                    m.__mvGainNode.gain.value = Math.max(1.0, gainVal);
+                  }
+                } catch {}
+              });
+            })();
+            """;
+
+        try { await webView.CoreWebView2.ExecuteScriptAsync(script); } catch { }
+    }
+
+    public static async Task SyncLiveAsync(WebView2 webView)
+    {
+        if (webView.CoreWebView2 == null) return;
+        const string js = """
+            (() => {
+              let jumped = false;
+              document.querySelectorAll('video').forEach(v => {
+                if (v.seekable && v.seekable.length > 0) {
+                  const end = v.seekable.end(v.seekable.length - 1);
+                  if (isFinite(end) && end - v.currentTime > 1.5) {
+                    v.currentTime = Math.max(0, end - 0.5);
+                    jumped = true;
+                  }
+                }
+                if (v.paused) v.play().catch(() => {});
+              });
+              return jumped;
+            })();
+            """;
+        try
+        {
+            var res = await webView.CoreWebView2.ExecuteScriptAsync(js);
+            if (res != "true") webView.CoreWebView2.Reload();
+        }
+        catch { }
+    }
+}
