@@ -23,10 +23,12 @@ jobs:
 
       - name: Fetch Windows native runtimes (OMT, libmpv, WebView2 Fixed)
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force -Path "NativeLibs", "_dl" | Out-Null
-          $headers = @{ "User-Agent" = "MultiViewStudio-CI" }
+          $headers = @{ "User-Agent" = "MultiViewStudio-CI"; "Authorization" = "Bearer $env:GH_TOKEN" }
 
           # 1. Open Media Transport (Winx64)
           $omtRel = Invoke-RestMethod -Uri "https://api.github.com/repos/openmediatransport/libomtnet/releases/latest" -Headers $headers
@@ -79,10 +81,12 @@ jobs:
           dotnet-version: '8.0.x'
 
       - name: Fetch macOS OMT native libraries
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p MultiViewStudio.Mac/NativeLibs _dl
-          OMT_URL=$(curl -s -H "User-Agent: MultiViewStudio-CI" https://api.github.com/repos/openmediatransport/libomtnet/releases/latest | python3 -c "import sys,json; assets=json.load(sys.stdin)['assets']; print([a['browser_download_url'] for a in assets if a['name'].endswith('.zip')][0])")
-          curl -L -o _dl/omt.zip "$OMT_URL"
+          OMT_URL=$(curl -fsSL -H "User-Agent: MultiViewStudio-CI" -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/openmediatransport/libomtnet/releases/latest | python3 -c "import sys,json; assets=json.load(sys.stdin)['assets']; print([a['browser_download_url'] for a in assets if a['name'].endswith('.zip')][0])")
+          curl -fsSL -o _dl/omt.zip "$OMT_URL"
           unzip -q _dl/omt.zip -d _dl/omt
           cp _dl/omt/Libraries/MacOS/* MultiViewStudio.Mac/NativeLibs/
           ls -lh MultiViewStudio.Mac/NativeLibs/
