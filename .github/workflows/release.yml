@@ -222,6 +222,7 @@ jobs:
             clean build
 
           APP_PATH="build/Build/Products/Release-iphoneos/MultiViewStudio.app"
+          test -f "$APP_PATH/Frameworks/MobileVLCKit.framework/MobileVLCKit"
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/MultiViewStudio.app
           zip -qry ../MultiViewStudio-iOS-Unsigned.ipa Payload
