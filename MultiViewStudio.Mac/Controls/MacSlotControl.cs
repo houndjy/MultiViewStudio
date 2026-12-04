@@ -75,8 +75,8 @@ public sealed class MacSlotControl : UserControl, IDisposable
 
     public MacSlotControl()
     {
-        PointerEntered += (_, _) => SlotTargeted?.Invoke(SlotIndex);
-        PointerPressed += (_, _) => SlotTargeted?.Invoke(SlotIndex);
+        PointerEntered += (_, _) => { if (!_settings.HoverLock) SlotTargeted?.Invoke(SlotIndex); };
+        PointerPressed += (_, _) => { if (!_settings.HoverLock) SlotTargeted?.Invoke(SlotIndex); };
         _numBtn = new Button { Content = "1", Width = 26, Height = 26, Padding = new Thickness(0), HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center, FontWeight = FontWeight.Bold, FontSize = 12 };
         _numBtn.Click += (_, _) => AudioToggleRequested?.Invoke(SlotIndex, false);
 
@@ -118,7 +118,7 @@ public sealed class MacSlotControl : UserControl, IDisposable
         var titleStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { _nameBox, _urlBox } };
 
         _backBtn = MakeMiniBtn("◀", "뒤로가기");
-        _backBtn.Click += (_, _) => _webHost.GoBack();
+        _backBtn.Click += (_, _) => _webHost?.GoBack();
 
         _audioBtn = MakeMiniBtn("🔇", "오디오 솔로");
         _audioBtn.Click += (_, _) => AudioToggleRequested?.Invoke(SlotIndex, false);
@@ -127,7 +127,7 @@ public sealed class MacSlotControl : UserControl, IDisposable
         _cropBtn.Click += (_, _) =>
         {
             _config.WebCropEnabled = !_config.WebCropEnabled;
-            _webHost.SetAudioAndCrop(_isAudioActive, _config.VolumeGain, _config.WebCropEnabled);
+            _webHost?.SetAudioAndCrop(_isAudioActive, _config.VolumeGain, _config.WebCropEnabled);
             UpdateChrome();
         };
 
@@ -336,7 +336,7 @@ public sealed class MacSlotControl : UserControl, IDisposable
         _isAudioActive = isAudioActive;
         _isMaximized = isMaximized;
         UpdateChrome();
-        _webHost.SetAudioAndCrop(_isAudioActive, _config.VolumeGain, _config.WebCropEnabled);
+        _webHost.SetAudioAndCrop(_isAudioActive, _config.VolumeGain, _config.WebCropEnabled, _settings.HoverLock);
     }
 
     private void UpdateChrome()

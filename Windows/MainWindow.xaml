@@ -16,7 +16,7 @@
     </Grid.RowDefinitions>
 
     <!-- ================= TOP TOOLBAR ================= -->
-    <Border Grid.Row="0" Background="{DynamicResource TopbarBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="0,0,0,1" Padding="10,7">
+    <Border x:Name="TopToolbar" Grid.Row="0" Background="{DynamicResource TopbarBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="0,0,0,1" Padding="10,7">
       <DockPanel LastChildFill="False">
         <!-- Left Group: Brand + Presets + Layouts -->
         <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
@@ -31,36 +31,48 @@
           <Border Width="1" Height="22" Background="{DynamicResource BorderBrushTheme}" Margin="0,0,10,0" />
 
           <!-- Preset Dropdown -->
-          <ComboBox x:Name="PresetCombo" Style="{StaticResource MvComboBoxStyle}" Width="180" DisplayMemberPath="Name"
+          <ComboBox x:Name="PresetCombo" Style="{StaticResource MvComboBoxStyle}" Width="165" DisplayMemberPath="Name"
                     SelectionChanged="PresetCombo_SelectionChanged" Margin="0,0,5,0" />
-          <Button Content="저장" Style="{StaticResource MvButtonStyle}" Margin="0,0,4,0" ToolTip="현재 구성 프리셋 저장" Click="SavePreset_Click" />
-          <Button Content="관리" Style="{StaticResource MvButtonStyle}" Margin="0,0,10,0" ToolTip="프리셋 추가 / 복제 / 삭제 / JSON 내보내기" Click="ManagePresets_Click" />
+          <Button x:Name="BtnSavePreset" Content="저장" Style="{StaticResource MvButtonStyle}" Margin="0,0,4,0" ToolTip="현재 구성 프리셋 저장" Click="SavePreset_Click" />
+          <Button x:Name="BtnManagePresets" Content="관리" Style="{StaticResource MvButtonStyle}" Margin="0,0,8,0" ToolTip="프리셋 추가 / 복제 / 삭제 / JSON 내보내기" Click="ManagePresets_Click" />
 
           <!-- Layout Switcher (3 modes only: 2x2, 3x3, Top2+Bottom4) -->
-          <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="2">
+          <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="2" Margin="0,0,8,0">
             <StackPanel Orientation="Horizontal">
-              <Button x:Name="BtnLayout2x2" Content="2×2" Style="{StaticResource MvButtonStyle}" BorderThickness="0" Padding="9,3" Click="LayoutBtn_Click" Tag="Grid2x2" />
-              <Button x:Name="BtnLayout3x3" Content="3×3" Style="{StaticResource MvButtonStyle}" BorderThickness="0" Padding="9,3" Click="LayoutBtn_Click" Tag="Grid3x3" />
-              <Button x:Name="BtnLayout2p4" Content="2+4" Style="{StaticResource MvButtonStyle}" BorderThickness="0" Padding="9,3" ToolTip="상단 빅 2 + 하단 스몰 4 (6채널)" Click="LayoutBtn_Click" Tag="Top2Bottom4" />
+              <Button x:Name="BtnLayout2x2" Content="2×2" Style="{StaticResource MvButtonStyle}" BorderThickness="0" Padding="8,3" Click="LayoutBtn_Click" Tag="Grid2x2" />
+              <Button x:Name="BtnLayout3x3" Content="3×3" Style="{StaticResource MvButtonStyle}" BorderThickness="0" Padding="8,3" Click="LayoutBtn_Click" Tag="Grid3x3" />
+              <Button x:Name="BtnLayout2p4" Content="2+4" Style="{StaticResource MvButtonStyle}" BorderThickness="0" Padding="8,3" ToolTip="상단 빅 2 + 하단 스몰 4 (6채널)" Click="LayoutBtn_Click" Tag="Top2Bottom4" />
+            </StackPanel>
+          </Border>
+
+          <!-- Live Digital Clock & On-Air Elapsed Timer -->
+          <Border x:Name="ClockPanel" Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="7,3">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <TextBlock x:Name="ClockText" Text="00:00:00" FontFamily="Consolas" FontSize="12" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,8,0" />
+              <Button x:Name="TimerBtn" Content="⏱ 00:00:00" Style="{StaticResource MvButtonStyle}" FontFamily="Consolas" Padding="5,1"
+                      ToolTip="좌클릭: 경과 타이머 시작/일시정지 | 우클릭: 00:00:00 리셋"
+                      Click="TimerBtn_Click" MouseRightButtonUp="TimerBtn_RightClick" />
             </StackPanel>
           </Border>
         </StackPanel>
 
         <!-- Right Group: Audio Status + Actions + Theme + Settings -->
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-          <Border x:Name="AudioStatusPill" Background="{DynamicResource AudioActiveSoftBrush}" BorderBrush="{DynamicResource AudioActiveBrush}" BorderThickness="1" CornerRadius="5" Padding="9,4" Margin="0,0,6,0">
-            <TextBlock x:Name="AudioStatusText" Text="🔇 전체 음소거" FontSize="12" FontWeight="SemiBold" MaxWidth="200" TextTrimming="CharacterEllipsis" />
+          <Border x:Name="AudioStatusPill" Background="{DynamicResource AudioActiveSoftBrush}" BorderBrush="{DynamicResource AudioActiveBrush}" BorderThickness="1" CornerRadius="5" Padding="8,4" Margin="0,0,5,0">
+            <TextBlock x:Name="AudioStatusText" Text="🔇 전체 음소거" FontSize="12" FontWeight="SemiBold" MaxWidth="160" TextTrimming="CharacterEllipsis" />
           </Border>
 
-          <Button Content="전체 음소거" Style="{StaticResource MvButtonStyle}" Margin="0,0,8,0" ToolTip="모든 채널 음소거 (M)" Click="MuteAll_Click" />
-          <Button x:Name="BtnStats" Content="통계" Style="{StaticResource MvButtonStyle}" Margin="0,0,4,0" Click="ToggleStats_Click" />
+          <Button x:Name="BtnMuteAll" Content="음소거" Style="{StaticResource MvButtonStyle}" Margin="0,0,6,0" ToolTip="모든 채널 음소거 (M)" Click="MuteAll_Click" />
+          <Button x:Name="BtnStats" Content="통계" Style="{StaticResource MvButtonStyle}" Margin="0,0,4,0" ToolTip="상세 통계 오버레이 토글 (F9)" Click="ToggleStats_Click" />
           <Button x:Name="BtnClean" Content="클린뷰" Style="{StaticResource MvButtonStyle}" Margin="0,0,4,0" ToolTip="헤더 숨김 (H)" Click="ToggleClean_Click" />
-          <Button Content="라이브 동기화" Style="{StaticResource MvButtonStyle}" Margin="0,0,4,0" Click="SyncAll_Click" />
-          <Button Content="+ 창" Style="{StaticResource MvButtonStyle}" Margin="0,0,4,0" ToolTip="보조 모니터용 새 멀티뷰 창 열기" Click="NewWindow_Click" />
-          <Button x:Name="BtnPin" Content="📌 고정" Style="{StaticResource MvButtonStyle}" Margin="0,0,8,0" ToolTip="항상 위에 고정" Click="TogglePin_Click" />
+          <Button x:Name="BtnHoverLock" Content="🔒 잠금" Style="{StaticResource MvButtonStyle}" Margin="0,0,4,0" ToolTip="마우스 오버/클릭 잠금 (F10)" Click="ToggleHoverLock_Click" />
+          <Button x:Name="BtnFullscreen" Content="⛶ 전체" Style="{StaticResource MvButtonStyle}" Margin="0,0,4,0" ToolTip="전체화면 모드 (F11)" Click="ToggleFullscreen_Click" />
+          <Button x:Name="BtnSyncAll" Content="동기화" Style="{StaticResource MvButtonStyle}" Margin="0,0,4,0" ToolTip="모든 라이브 스트림 최신 시점으로 동기화" Click="SyncAll_Click" />
+          <Button x:Name="BtnNewWin" Content="+ 창" Style="{StaticResource MvButtonStyle}" Margin="0,0,4,0" ToolTip="보조 모니터용 새 멀티뷰 창 열기" Click="NewWindow_Click" />
+          <Button x:Name="BtnPin" Content="📌 고정" Style="{StaticResource MvButtonStyle}" Margin="0,0,6,0" ToolTip="항상 위에 고정" Click="TogglePin_Click" />
 
-          <Button x:Name="BtnTheme" Content="☀️ Light" Style="{StaticResource MvButtonStyle}" FontWeight="SemiBold" Margin="0,0,6,0" ToolTip="Light / Dark 테마 전환" Click="ToggleTheme_Click" />
-          <Button Content="⚙ 설정" Style="{StaticResource MvButtonStyle}" FontWeight="SemiBold" Click="OpenSettings_Click" />
+          <Button x:Name="BtnTheme" Content="☀️ Light" Style="{StaticResource MvButtonStyle}" FontWeight="SemiBold" Margin="0,0,4,0" ToolTip="Light / Dark 테마 전환" Click="ToggleTheme_Click" />
+          <Button x:Name="BtnSettings" Content="⚙ 설정" Style="{StaticResource MvButtonStyle}" FontWeight="SemiBold" Click="OpenSettings_Click" />
         </StackPanel>
       </DockPanel>
     </Border>
@@ -69,7 +81,7 @@
     <Grid x:Name="MultiviewGrid" Grid.Row="1" Margin="6" />
 
     <!-- ================= BOTTOM STATUS BAR ================= -->
-    <Border Grid.Row="2" Background="{DynamicResource TopbarBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="0,1,0,0" Padding="12,5">
+    <Border x:Name="BottomStatusBar" Grid.Row="2" Background="{DynamicResource TopbarBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="0,1,0,0" Padding="12,5">
       <DockPanel>
         <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
           <Ellipse Width="8" Height="8" Fill="{DynamicResource AudioActiveBrush}" Margin="0,0,6,0" VerticalAlignment="Center" />
@@ -83,7 +95,8 @@
         </StackPanel>
 
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-          <TextBlock x:Name="StatusPerf" Text="CPU 0%  |  RAM 0.0 GB  |  NET 0.0 Mbps" FontFamily="Consolas" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
+          <Button x:Name="UpdateLinkBtn" Content="" Style="{StaticResource MvAccentButtonStyle}" Padding="7,1" Margin="0,0,10,0" Visibility="Collapsed" Click="UpdateLinkBtn_Click" />
+          <TextBlock x:Name="StatusPerf" Text="CPU 0%  |  RAM 0.0 GB  |  NET 0.0 Mbps" FontFamily="Consolas" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
         </StackPanel>
       </DockPanel>
     </Border>

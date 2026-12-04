@@ -10,15 +10,15 @@ public class PresetProfile
     {
         var baseSlots = new List<SlotConfig>
         {
-            new() { Index = 0, Name = "CH 1 · YouTube", Kind = SourceKind.Web, PlatformLabel = "YouTube", Url = "https://www.youtube.com/live" },
-            new() { Index = 1, Name = "CH 2 · Twitch", Kind = SourceKind.Web, PlatformLabel = "Twitch", Url = "https://www.twitch.tv/" },
-            new() { Index = 2, Name = "CH 3 · SOOP", Kind = SourceKind.Web, PlatformLabel = "SOOP", Url = "https://www.sooplive.co.kr/" },
-            new() { Index = 3, Name = "CH 4 · OMT (LAN)", Kind = SourceKind.Omt, PlatformLabel = "OMT", Url = "" },
-            new() { Index = 4, Name = "CH 5 · SRT Feed", Kind = SourceKind.Srt, PlatformLabel = "SRT", Url = "" },
-            new() { Index = 5, Name = "CH 6 · RTMP Feed", Kind = SourceKind.Rtmp, PlatformLabel = "RTMP", Url = "" },
-            new() { Index = 6, Name = "CH 7 · Kick", Kind = SourceKind.Web, PlatformLabel = "Kick", Url = "https://kick.com/", WebCropEnabled = false },
-            new() { Index = 7, Name = "CH 8 · X / Facebook", Kind = SourceKind.Web, PlatformLabel = "X", Url = "https://x.com/" },
-            new() { Index = 8, Name = "CH 9 · 로컬 영상", Kind = SourceKind.Local, PlatformLabel = "LOCAL", Url = "", LocalWatchFolder = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos) }
+            new() { Index = 0, Name = "CH 1", Kind = SourceKind.Web, PlatformLabel = "YouTube", Url = "https://www.youtube.com/live" },
+            new() { Index = 1, Name = "CH 2", Kind = SourceKind.Web, PlatformLabel = "Twitch", Url = "https://www.twitch.tv/" },
+            new() { Index = 2, Name = "CH 3", Kind = SourceKind.Web, PlatformLabel = "SOOP", Url = "https://www.sooplive.co.kr/" },
+            new() { Index = 3, Name = "CH 4", Kind = SourceKind.Omt, PlatformLabel = "OMT", Url = "" },
+            new() { Index = 4, Name = "CH 5", Kind = SourceKind.Srt, PlatformLabel = "SRT", Url = "" },
+            new() { Index = 5, Name = "CH 6", Kind = SourceKind.Rtmp, PlatformLabel = "RTMP", Url = "" },
+            new() { Index = 6, Name = "CH 7", Kind = SourceKind.Web, PlatformLabel = "Kick", Url = "https://kick.com/", WebCropEnabled = false },
+            new() { Index = 7, Name = "CH 8", Kind = SourceKind.Web, PlatformLabel = "X", Url = "https://x.com/" },
+            new() { Index = 8, Name = "CH 9", Kind = SourceKind.Local, PlatformLabel = "LOCAL", Url = "", LocalWatchFolder = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos) }
         };
 
         return new List<PresetProfile>

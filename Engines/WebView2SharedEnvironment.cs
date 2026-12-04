@@ -121,6 +121,8 @@ public static class WebView2SharedEnvironment
                 if (!e.shiftKey && code === 'KeyM') return { type: 'mv_shortcut', action: 'mute' };
                 if (!e.shiftKey && code === 'KeyH') return { type: 'mv_shortcut', action: 'clean' };
                 if (!e.shiftKey && code === 'Tab') return { type: 'mv_shortcut', action: 'tab_maximize' };
+                if (code === 'F9') return { type: 'mv_shortcut', action: 'stats' };
+                if (code === 'F10') return { type: 'mv_shortcut', action: 'hover_lock' };
                 if (code === 'F11') return { type: 'mv_shortcut', action: 'fullscreen' };
                 if (code === 'Escape') return { type: 'mv_shortcut', action: 'escape' };
                 return null;
@@ -237,6 +239,29 @@ public static class WebView2SharedEnvironment
             })();
             """;
 
+        try { await webView.CoreWebView2.ExecuteScriptAsync(script); } catch { }
+    }
+
+    public static async Task ApplyHoverLockAsync(WebView2 webView, bool locked)
+    {
+        if (webView.CoreWebView2 == null) return;
+        string script = $$"""
+            (() => {
+              const locked = {{(locked ? "true" : "false")}};
+              const id = '__mv_hover_lock_style__';
+              let el = document.getElementById(id);
+              if (locked) {
+                if (!el) {
+                  el = document.createElement('style');
+                  el.id = id;
+                  document.head.appendChild(el);
+                }
+                el.textContent = 'html, body, * { pointer-events: none !important; cursor: default !important; }';
+              } else if (el) {
+                el.remove();
+              }
+            })();
+            """;
         try { await webView.CoreWebView2.ExecuteScriptAsync(script); } catch { }
     }
 

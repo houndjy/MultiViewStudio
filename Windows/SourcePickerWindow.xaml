@@ -70,15 +70,28 @@
         </StackPanel>
       </TabItem>
 
-      <!-- TAB 1: PRIVATE PROTOCOLS (OMT / SRT / RTMP) -->
-      <TabItem Header="프라이빗 (OMT / SRT / RTMP)">
+      <!-- TAB 1: NETWORK STREAMS (NDI / OMT / SRT / RTMP) -->
+      <TabItem x:Name="TabNetwork" Header="네트워크 스트림 (NDI / OMT / SRT / RTMP)">
         <ScrollViewer VerticalScrollBarVisibility="Auto">
           <StackPanel Margin="12">
             <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
-              <RadioButton x:Name="RadioOmt" Content="OMT (LAN 자동탐색)" GroupName="Proto" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,14,0" Checked="ProtoRadio_Changed" />
+              <RadioButton x:Name="RadioNdi" Content="NDI (LAN)" GroupName="Proto" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,14,0" Checked="ProtoRadio_Changed" />
+              <RadioButton x:Name="RadioOmt" Content="OMT (LAN)" GroupName="Proto" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,14,0" Checked="ProtoRadio_Changed" />
               <RadioButton x:Name="RadioSrt" Content="SRT" GroupName="Proto" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,14,0" Checked="ProtoRadio_Changed" />
               <RadioButton x:Name="RadioRtmp" Content="RTMP" GroupName="Proto" Foreground="{DynamicResource TextPrimaryBrush}" Checked="ProtoRadio_Changed" />
             </StackPanel>
+
+            <!-- NDI Discovery Box -->
+            <Border x:Name="NdiBox" Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,0,0,10" Visibility="Collapsed">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,6">
+                  <TextBlock x:Name="NdiStatusLabel" Text="LAN NDI 자동 탐색 (동적 런타임 로드)" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                  <Button DockPanel.Dock="Right" Content="다시 스캔" Style="{StaticResource MvButtonStyle}" Padding="8,2" Click="RescanNdi_Click" />
+                </DockPanel>
+                <ListBox x:Name="NdiSourceList" Height="92" Background="{DynamicResource PanelBgBrush}" Foreground="{DynamicResource TextPrimaryBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" SelectionChanged="NdiSourceList_SelectionChanged" />
+                <CheckBox x:Name="NdiLowBwCheck" Content="저대역폭 프리뷰 수신 (3×3 다채널 권장)" IsChecked="True" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,8,0,0" />
+              </StackPanel>
+            </Border>
 
             <!-- OMT Discovery Box -->
             <Border x:Name="OmtBox" Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,0,0,10">
@@ -92,7 +105,7 @@
               </StackPanel>
             </Border>
 
-            <TextBlock Text="스트림 주소 (URI / OMT 이름)" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4" />
+            <TextBlock Text="스트림 주소 (URI / NDI·OMT 소스명)" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4" />
             <TextBox x:Name="PrivateUrlInput" Style="{StaticResource MvTextBoxStyle}" FontFamily="Consolas" Margin="0,0,0,10" />
 
             <!-- SRT Extra Options -->
@@ -138,7 +151,8 @@
 
           <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="12">
             <StackPanel>
-              <CheckBox x:Name="LocalLoopCheck" Content="무한 반복 재생 (Loop)" IsChecked="True" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8" />
+              <CheckBox x:Name="LocalLoopCheck" Content="무한 반복 재생 (Loop)" IsChecked="True" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,6" />
+              <CheckBox x:Name="LocalAutoNextCheck" Content="폴더 내 다음 영상 자동 연속 재생 (Auto-Next)" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8" />
               <TextBlock Text="팁: 메인 화면에서 탐색기의 영상 파일(MP4/MOV/MKV/TS 등)을 원하는 슬롯으로 바로 드래그 앤 드롭해도 재생됩니다."
                          FontSize="11" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" />
             </StackPanel>

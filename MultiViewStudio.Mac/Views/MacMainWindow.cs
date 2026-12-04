@@ -30,11 +30,15 @@ public sealed class MacMainWindow : Window
     private readonly Border _audioPill;
     private readonly TextBlock _audioText;
     private readonly Button _themeBtn;
+    private readonly Button _hoverLockBtn;
+    private readonly Border _topToolbar;
+    private readonly Border _footerBar;
     private readonly Grid _gridContainer;
     private readonly TextBlock _statusPerf;
     private readonly TextBlock _statusApi;
     private readonly TextBlock _toastText;
     private bool _suppressPreset;
+    private bool _isFullscreen;
 
     public MacMainWindow(bool isSecondary = false)
     {
@@ -105,6 +109,10 @@ public sealed class MacMainWindow : Window
         statsBtn.Click += (_, _) => { _settings.ShowStatsOverlay = !_settings.ShowStatsOverlay; RefreshSlotFlags(); SaveAll(); };
         var cleanBtn = new Button { Content = "클린뷰" };
         cleanBtn.Click += (_, _) => { _settings.CleanView = !_settings.CleanView; RefreshSlotFlags(); SaveAll(); };
+        _hoverLockBtn = new Button { Content = _settings.HoverLock ? "🔒 잠금ON" : "🔒 잠금" };
+        _hoverLockBtn.Click += (_, _) => ToggleHoverLock();
+        var fullBtn = new Button { Content = "⛶ 전체" };
+        fullBtn.Click += (_, _) => ToggleFullscreen();
         var syncBtn = new Button { Content = "동기화" };
         syncBtn.Click += (_, _) => SyncAll();
         var newWinBtn = new Button { Content = "+ 창" };
@@ -139,7 +147,7 @@ public sealed class MacMainWindow : Window
             Orientation = Orientation.Horizontal,
             Spacing = 5,
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { _audioPill, muteBtn, statsBtn, cleanBtn, syncBtn, newWinBtn, pinBtn, _themeBtn }
+            Children = { _audioPill, muteBtn, statsBtn, cleanBtn, _hoverLockBtn, fullBtn, syncBtn, newWinBtn, pinBtn, _themeBtn }
         };
 
         var topDock = new DockPanel { LastChildFill = false };
@@ -147,13 +155,13 @@ public sealed class MacMainWindow : Window
         DockPanel.SetDock(rightBar, Dock.Right);
         topDock.Children.Add(leftBar);
         topDock.Children.Add(rightBar);
-        var topToolbar = new Border { Padding = new Thickness(10, 7), BorderThickness = new Thickness(0, 0, 0, 1), BorderBrush = Brush.Parse("#334155"), Child = topDock };
+        _topToolbar = new Border { Padding = new Thickness(10, 7), BorderThickness = new Thickness(0, 0, 0, 1), BorderBrush = Brush.Parse("#334155"), Child = topDock };
 
         _gridContainer = new Grid { Margin = new Thickness(6) };
 
         // Status bar
         _statusApi = new TextBlock { Text = "API: HTTP :8090", FontSize = 11, Foreground = Brush.Parse("#22C55E"), Margin = new Thickness(0, 0, 12, 0) };
-        _toastText = new TextBlock { Text = "1~9: 오디오 솔로 | Shift+1~9: 멀티 청취 | H: 클린뷰 | M: 음소거", FontSize = 11, Opacity = 0.75 };
+        _toastText = new TextBlock { Text = "1~9: 오디오 솔로 | Tab: 확대/복귀 | F10: 마우스 잠금 | F11: 전체화면", FontSize = 11, Opacity = 0.75 };
         _statusPerf = new TextBlock { Text = "CPU 0% | RAM 0.0 GB | NET 0.0 Mbps", FontFamily = new FontFamily("Menlo, Consolas, monospace"), FontSize = 11, Opacity = 0.75 };
         var footDock = new DockPanel();
         var footLeft = new StackPanel { Orientation = Orientation.Horizontal, Children = { _statusApi, _toastText } };
@@ -161,15 +169,15 @@ public sealed class MacMainWindow : Window
         DockPanel.SetDock(_statusPerf, Dock.Right);
         footDock.Children.Add(footLeft);
         footDock.Children.Add(_statusPerf);
-        var footer = new Border { Padding = new Thickness(10, 5), BorderThickness = new Thickness(0, 1, 0, 0), BorderBrush = Brush.Parse("#334155"), Child = footDock };
+        _footerBar = new Border { Padding = new Thickness(10, 5), BorderThickness = new Thickness(0, 1, 0, 0), BorderBrush = Brush.Parse("#334155"), Child = footDock };
 
         var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto") };
-        Grid.SetRow(topToolbar, 0);
+        Grid.SetRow(_topToolbar, 0);
         Grid.SetRow(_gridContainer, 1);
-        Grid.SetRow(footer, 2);
-        root.Children.Add(topToolbar);
+        Grid.SetRow(_footerBar, 2);
+        root.Children.Add(_topToolbar);
         root.Children.Add(_gridContainer);
-        root.Children.Add(footer);
+        root.Children.Add(_footerBar);
         Content = root;
 
         _perfTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
@@ -354,6 +362,24 @@ public sealed class MacMainWindow : Window
         MacPresetService.SavePresets(_presets);
     }
 
+    private void ToggleHoverLock()
+    {
+        _settings.HoverLock = !_settings.HoverLock;
+        _hoverLockBtn.Content = _settings.HoverLock ? "🔒 잠금ON" : "🔒 잠금";
+        RefreshSlotFlags();
+        SaveAll();
+        ShowToast(_settings.HoverLock ? "🔒 마우스 오버 잠금 ON (F10 해제)" : "🔓 마우스 오버 잠금 OFF");
+    }
+
+    private void ToggleFullscreen()
+    {
+        _isFullscreen = !_isFullscreen;
+        _topToolbar.IsVisible = !_isFullscreen;
+        _footerBar.IsVisible = !_isFullscreen;
+        _gridContainer.Margin = _isFullscreen ? new Thickness(0) : new Thickness(6);
+        WindowState = _isFullscreen ? WindowState.FullScreen : WindowState.Normal;
+    }
+
     private void Window_KeyDown(object? sender, KeyEventArgs e)
     {
         if (_slots.Any(s => s.IsEditingText)) return;
@@ -365,7 +391,14 @@ public sealed class MacMainWindow : Window
             e.Handled = true;
             return;
         }
-        if (e.Key == Key.Escape && _maximizedIdx != null) { _maximizedIdx = null; RebuildGrid(); e.Handled = true; return; }
+        if (e.Key == Key.F9) { _settings.ShowStatsOverlay = !_settings.ShowStatsOverlay; RefreshSlotFlags(); SaveAll(); e.Handled = true; return; }
+        if (e.Key == Key.F10) { ToggleHoverLock(); e.Handled = true; return; }
+        if (e.Key == Key.F11) { ToggleFullscreen(); e.Handled = true; return; }
+        if (e.Key == Key.Escape)
+        {
+            if (_maximizedIdx != null) { _maximizedIdx = null; RebuildGrid(); e.Handled = true; return; }
+            if (_isFullscreen) { ToggleFullscreen(); e.Handled = true; return; }
+        }
         if (e.Key == Key.M) { MuteAll(); e.Handled = true; return; }
         if (e.Key == Key.H) { _settings.CleanView = !_settings.CleanView; RefreshSlotFlags(); e.Handled = true; return; }
 

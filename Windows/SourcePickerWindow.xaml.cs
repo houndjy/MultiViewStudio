@@ -29,8 +29,9 @@ public partial class SourcePickerWindow : Window
         WebCropCheck.IsChecked = ResultConfig.WebCropEnabled;
         WebSessionCheck.IsChecked = ResultConfig.UseSharedWebSession;
 
-        PrivateUrlInput.Text = ResultConfig.Kind is SourceKind.Omt or SourceKind.Srt or SourceKind.Rtmp ? ResultConfig.Url : "";
+        PrivateUrlInput.Text = ResultConfig.Kind is SourceKind.Ndi or SourceKind.Omt or SourceKind.Srt or SourceKind.Rtmp ? ResultConfig.Url : "";
         OmtPreviewCheck.IsChecked = ResultConfig.OmtPreviewQuality;
+        NdiLowBwCheck.IsChecked = ResultConfig.NdiLowBandwidth;
         SrtLatencyInput.Text = ResultConfig.SrtLatencyMs.ToString();
         SrtStreamIdInput.Text = ResultConfig.SrtStreamId;
         SrtPassphraseInput.Text = ResultConfig.SrtPassphrase;
@@ -40,10 +41,22 @@ public partial class SourcePickerWindow : Window
             : ResultConfig.LocalWatchFolder;
         LocalFileInput.Text = ResultConfig.Kind == SourceKind.Local ? ResultConfig.Url : "";
         LocalLoopCheck.IsChecked = ResultConfig.LocalLoop;
+        LocalAutoNextCheck.IsChecked = ResultConfig.LocalAutoNext;
+
+        if (L10n.IsEn)
+        {
+            Title = $"CH {slotIndex + 1} Source Settings";
+            TitleText.Text = $"CH {slotIndex + 1} Source Settings";
+            TabNetwork.Header = "Network Streams (NDI / OMT / SRT / RTMP)";
+        }
 
         // Select initial tab
         switch (ResultConfig.Kind)
         {
+            case SourceKind.Ndi:
+                SourceTabs.SelectedIndex = 1;
+                RadioNdi.IsChecked = true;
+                break;
             case SourceKind.Omt:
                 SourceTabs.SelectedIndex = 1;
                 RadioOmt.IsChecked = true;
@@ -67,6 +80,34 @@ public partial class SourcePickerWindow : Window
         }
 
         RefreshOmtList();
+        RefreshNdiList();
+    }
+
+    private void RefreshNdiList()
+    {
+        NdiSourceList.Items.Clear();
+        if (!Engines.NdiRuntime.IsAvailable)
+        {
+            NdiStatusLabel.Text = L10n.T("NDI Runtime 미감지 (설치 또는 DLL 배치 필요)", "NDI Runtime not found (install NDI Runtime or place DLL)");
+            NdiSourceList.Items.Add("(NDI Runtime이 설치되어 있지 않습니다 — ndi.video에서 무료 NDI Runtime 설치 시 자동 인식)");
+            return;
+        }
+        NdiStatusLabel.Text = L10n.T("LAN NDI 자동 탐색 (런타임 감지됨 ✓)", "LAN NDI Discovery (Runtime Detected ✓)");
+        var sources = Engines.NdiRuntime.DiscoverSources(900);
+        if (sources.Count == 0)
+            NdiSourceList.Items.Add("(LAN에서 탐색된 NDI 소스가 없습니다 — 송출 PC 확인 후 다시 스캔)");
+        else
+            foreach (var s in sources) NdiSourceList.Items.Add(s);
+    }
+
+    private void RescanNdi_Click(object sender, RoutedEventArgs e) => RefreshNdiList();
+
+    private void NdiSourceList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (NdiSourceList.SelectedItem is string s && !s.StartsWith("("))
+        {
+            PrivateUrlInput.Text = s;
+        }
     }
 
     private void RefreshOmtList()
@@ -112,7 +153,8 @@ public partial class SourcePickerWindow : Window
 
     private void ProtoRadio_Changed(object sender, RoutedEventArgs e)
     {
-        if (OmtBox == null || SrtBox == null) return;
+        if (OmtBox == null || SrtBox == null || NdiBox == null) return;
+        NdiBox.Visibility = RadioNdi.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         OmtBox.Visibility = RadioOmt.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         SrtBox.Visibility = RadioSrt.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -180,7 +222,13 @@ public partial class SourcePickerWindow : Window
         else if (SourceTabs.SelectedIndex == 1)
         {
             ResultConfig.Url = PrivateUrlInput.Text.Trim();
-            if (RadioOmt.IsChecked == true)
+            if (RadioNdi.IsChecked == true)
+            {
+                ResultConfig.Kind = SourceKind.Ndi;
+                ResultConfig.PlatformLabel = "NDI";
+                ResultConfig.NdiLowBandwidth = NdiLowBwCheck.IsChecked == true;
+            }
+            else if (RadioOmt.IsChecked == true)
             {
                 ResultConfig.Kind = SourceKind.Omt;
                 ResultConfig.PlatformLabel = "OMT";
@@ -207,6 +255,7 @@ public partial class SourcePickerWindow : Window
             ResultConfig.LocalWatchFolder = LocalFolderInput.Text.Trim();
             ResultConfig.Url = LocalFileInput.Text.Trim();
             ResultConfig.LocalLoop = LocalLoopCheck.IsChecked == true;
+            ResultConfig.LocalAutoNext = LocalAutoNextCheck.IsChecked == true;
         }
 
         DialogResult = true;

@@ -45,16 +45,18 @@ public class SlotConfig
 
 public class AppSettings
 {
+    public string Language { get; set; } = "ko";
     public bool IsDarkTheme { get; set; } = true;
     public LayoutMode LastLayout { get; set; } = LayoutMode.Grid3x3;
     public string LastPresetName { get; set; } = "기본 멀티뷰 (3x3)";
     public bool ShowStatsOverlay { get; set; } = true;
     public bool CleanView { get; set; } = false;
+    public bool HoverLock { get; set; } = false;
     public bool AlwaysOnTop { get; set; } = false;
     public bool ShowVuMeters { get; set; } = true;
     public bool PreferOmtPreviewStream { get; set; } = true;
     public int AutoReconnectSeconds { get; set; } = 3;
-    public bool EnableHttpApi { get; set; } = true;
+    public bool EnableHttpApi { get; set; } = false;
     public int HttpApiPort { get; set; } = 8090;
 }
 
@@ -69,15 +71,15 @@ public class PresetProfile
         var moviesDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Movies");
         var baseSlots = new List<SlotConfig>
         {
-            new() { Index = 0, Name = "CH 1 · YouTube", Kind = SourceKind.Web, PlatformLabel = "YouTube", Url = "https://www.youtube.com/live" },
-            new() { Index = 1, Name = "CH 2 · Twitch", Kind = SourceKind.Web, PlatformLabel = "Twitch", Url = "https://www.twitch.tv/" },
-            new() { Index = 2, Name = "CH 3 · SOOP", Kind = SourceKind.Web, PlatformLabel = "SOOP", Url = "https://www.sooplive.co.kr/" },
-            new() { Index = 3, Name = "CH 4 · OMT (LAN)", Kind = SourceKind.Omt, PlatformLabel = "OMT", Url = "" },
-            new() { Index = 4, Name = "CH 5 · SRT Feed", Kind = SourceKind.Srt, PlatformLabel = "SRT", Url = "" },
-            new() { Index = 5, Name = "CH 6 · RTMP Feed", Kind = SourceKind.Rtmp, PlatformLabel = "RTMP", Url = "" },
-            new() { Index = 6, Name = "CH 7 · Kick", Kind = SourceKind.Web, PlatformLabel = "Kick", Url = "https://kick.com/" },
-            new() { Index = 7, Name = "CH 8 · X / Facebook", Kind = SourceKind.Web, PlatformLabel = "X", Url = "https://x.com/" },
-            new() { Index = 8, Name = "CH 9 · 로컬 영상", Kind = SourceKind.Local, PlatformLabel = "LOCAL", Url = "", LocalWatchFolder = moviesDir }
+            new() { Index = 0, Name = "CH 1", Kind = SourceKind.Web, PlatformLabel = "YouTube", Url = "https://www.youtube.com/live" },
+            new() { Index = 1, Name = "CH 2", Kind = SourceKind.Web, PlatformLabel = "Twitch", Url = "https://www.twitch.tv/" },
+            new() { Index = 2, Name = "CH 3", Kind = SourceKind.Web, PlatformLabel = "SOOP", Url = "https://www.sooplive.co.kr/" },
+            new() { Index = 3, Name = "CH 4", Kind = SourceKind.Omt, PlatformLabel = "OMT", Url = "" },
+            new() { Index = 4, Name = "CH 5", Kind = SourceKind.Srt, PlatformLabel = "SRT", Url = "" },
+            new() { Index = 5, Name = "CH 6", Kind = SourceKind.Rtmp, PlatformLabel = "RTMP", Url = "" },
+            new() { Index = 6, Name = "CH 7", Kind = SourceKind.Web, PlatformLabel = "Kick", Url = "https://kick.com/" },
+            new() { Index = 7, Name = "CH 8", Kind = SourceKind.Web, PlatformLabel = "X", Url = "https://x.com/" },
+            new() { Index = 8, Name = "CH 9", Kind = SourceKind.Local, PlatformLabel = "LOCAL", Url = "", LocalWatchFolder = moviesDir }
         };
 
         return new List<PresetProfile>

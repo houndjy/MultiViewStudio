@@ -98,9 +98,9 @@ public sealed class MacSourceDialog : Window
         {
             Items =
             {
-                new TabItem { Header = "웹 스트리밍", Content = webPanel },
-                new TabItem { Header = "프라이빗 (OMT/SRT/RTMP)", Content = privPanel },
-                new TabItem { Header = "로컬 영상", Content = localPanel }
+                new TabItem { Header = "웹 스트리밍 / Web", Content = webPanel },
+                new TabItem { Header = "네트워크 스트림 (OMT/SRT/RTMP)", Content = privPanel },
+                new TabItem { Header = "로컬 영상 / Local", Content = localPanel }
             }
         };
         _tabs.SelectedIndex = ResultConfig.Kind switch

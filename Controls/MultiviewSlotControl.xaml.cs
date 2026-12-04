@@ -19,6 +19,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
     private AppSettings _settings = new();
     private MpvHostControl? _mpvHost;
     private OmtVideoEngine? _omtEngine;
+    private NdiVideoEngine? _ndiEngine;
     private bool _webInitialized;
     private bool _isAudioActive;
     private bool _isMaximized;
@@ -28,11 +29,21 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
     private bool _isHeaderDragArmed;
     private Point _dragStartPoint;
 
+    private double? _abLoopA;
+    private double? _abLoopB;
+    private double _lastLocalPos;
+    private bool _eofHandled;
+
     private readonly DispatcherTimer _pollTimer;
     private long _lastFrameCount;
     private DateTime _lastFrameChangeUtc = DateTime.UtcNow;
     private DateTime _lastReconnectAttemptUtc = DateTime.MinValue;
+    private int _reconnectAttempts;
     private DateTime _silenceStartUtc = DateTime.MinValue;
+    private DateTime _blackStartUtc = DateTime.MinValue;
+    private bool _blackLogged;
+    private DateTime _lastHwndBlackCheckUtc = DateTime.MinValue;
+    private bool _lastHwndBlackResult;
     private readonly Random _rng = new();
     private bool _disposed;
 
@@ -53,8 +64,8 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
     public MultiviewSlotControl()
     {
         InitializeComponent();
-        MouseEnter += (_, _) => SlotTargeted?.Invoke(SlotIndex);
-        PreviewMouseDown += (_, _) => SlotTargeted?.Invoke(SlotIndex);
+        MouseEnter += (_, _) => { if (!_settings.HoverLock) SlotTargeted?.Invoke(SlotIndex); };
+        PreviewMouseDown += (_, _) => { if (!_settings.HoverLock) SlotTargeted?.Invoke(SlotIndex); };
         _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
         _pollTimer.Tick += PollTimer_Tick;
         _pollTimer.Start();
@@ -80,6 +91,8 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
 
         UpdateHeaderAndChrome();
         ApplyAudioState();
+        if (_config.Kind == SourceKind.Web && _webInitialized)
+            _ = WebView2SharedEnvironment.ApplyHoverLockAsync(WebPlayer, _settings.HoverLock);
         _mpvHost?.ApplySettings(settings);
     }
 
@@ -137,6 +150,9 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         if (_config.Kind == SourceKind.Local)
         {
             LocalLoopBtn.Style = (Style)FindResource(_config.LocalLoop ? "MvAccentButtonStyle" : "MvButtonStyle");
+            LocalAutoNextBtn.Style = (Style)FindResource(_config.LocalAutoNext ? "MvAccentButtonStyle" : "MvButtonStyle");
+            LocalAbBtn.Style = (Style)FindResource((_abLoopA.HasValue || _abLoopB.HasValue) ? "MvAccentButtonStyle" : "MvButtonStyle");
+            LocalAbBtn.Content = _abLoopA.HasValue && _abLoopB.HasValue ? "A-B*" : (_abLoopA.HasValue ? "A-?" : "A-B");
             LocalSpeedBtn.Content = $"{(_config.LocalSpeed > 0 ? _config.LocalSpeed : 1.0):0.0}x";
             PopulateLocalDropdown();
         }
@@ -195,6 +211,13 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         if (_config.Kind != SourceKind.Omt)
         {
             _omtEngine?.Stop();
+        }
+        if (_config.Kind != SourceKind.Ndi)
+        {
+            _ndiEngine?.Stop();
+        }
+        if (_config.Kind is not (SourceKind.Omt or SourceKind.Ndi))
+        {
             OmtImage.Visibility = Visibility.Collapsed;
         }
         if (_config.Kind is not (SourceKind.Srt or SourceKind.Rtmp or SourceKind.Local))
@@ -215,6 +238,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         if (_isSleeping)
         {
             _omtEngine?.Stop();
+            _ndiEngine?.Stop();
             OmtImage.Visibility = Visibility.Collapsed;
             _mpvHost?.Stop();
             MpvContainer.Visibility = Visibility.Collapsed;
@@ -225,32 +249,40 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
             }
             WebPlayer.Visibility = Visibility.Collapsed;
             PlaceholderPanel.Visibility = Visibility.Visible;
-            PlaceholderTitle.Text = "슬롯 일시중지 (절전 모드)";
-            PlaceholderSub.Text = "CPU/GPU 리소스를 절약 중입니다. 헤더의 ▶ 버튼을 눌러 다시 재생하세요.";
-            SetStatusPill("SLEEP", "#64748B", "절전 중");
+            PlaceholderTitle.Text = Services.L10n.T("슬롯 일시중지 (절전 모드)", "Slot Paused (Sleep Mode)");
+            PlaceholderSub.Text = Services.L10n.T("CPU/GPU 리소스를 절약 중입니다. 헤더의 ▶ 버튼을 눌러 다시 재생하세요.", "Saving CPU/GPU resources. Click ▶ in the header to resume.");
+            SetStatusPill("SLEEP", "#64748B", Services.L10n.T("절전 중", "Sleeping"));
             return;
         }
 
         if (_config.Kind == SourceKind.Empty || string.IsNullOrWhiteSpace(_config.Url))
         {
             PlaceholderPanel.Visibility = Visibility.Visible;
-            PlaceholderTitle.Text = _config.Kind == SourceKind.Empty ? "소스를 설정하세요" : $"{_config.PlatformLabel} 주소가 비어 있습니다";
+            PlaceholderTitle.Text = _config.Kind == SourceKind.Empty
+                ? Services.L10n.T("소스를 설정하세요", "Configure Source")
+                : $"{_config.PlatformLabel} " + Services.L10n.T("주소가 비어 있습니다", "URL is empty");
             PlaceholderSub.Text = _config.Kind == SourceKind.Local
-                ? "하단 📁 버튼을 누르거나 탐색기에서 영상 파일을 이 슬롯으로 드래그 앤 드롭하세요"
-                : "클릭하거나 우측 상단 ⚙ 버튼으로 스트림 주소 또는 OMT 소스를 선택하세요";
-            SetStatusPill("IDLE", "#475569", "대기 중");
+                ? Services.L10n.T("하단 📁 버튼을 누르거나 탐색기에서 영상 파일을 이 슬롯으로 드래그 앤 드롭하세요", "Click 📁 below or drag & drop a video file onto this slot")
+                : Services.L10n.T("클릭하거나 ⚙ 버튼으로 웹 · NDI · OMT · SRT · RTMP · 로컬 영상을 연결하세요", "Click or use ⚙ to connect Web, NDI, OMT, SRT, RTMP, or Local Video");
+            SetStatusPill("IDLE", "#475569", Services.L10n.T("대기 중", "Idle"));
             return;
         }
 
         PlaceholderPanel.Visibility = Visibility.Collapsed;
         _lastFrameCount = 0;
         _lastFrameChangeUtc = DateTime.UtcNow;
+        _blackStartUtc = DateTime.MinValue;
+        _blackLogged = false;
+        _silenceStartUtc = DateTime.MinValue;
+        _eofHandled = false;
+        _abLoopA = null;
+        _abLoopB = null;
 
         switch (_config.Kind)
         {
             case SourceKind.Web:
                 WebPlayer.Visibility = Visibility.Visible;
-                SetStatusPill("LIVE", "#DC2626", "WebView2 로딩 중...");
+                SetStatusPill("LIVE", "#DC2626", "WebView2 loading...");
                 await LoadWebAsync(_config.Url);
                 break;
 
@@ -259,7 +291,15 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
                 _omtEngine ??= new OmtVideoEngine(OmtImage);
                 _omtEngine.SetAudioState(_isAudioActive, _config.VolumeGain, _settings.AudioOutputDeviceId);
                 _omtEngine.Start(_config.Url, _config.OmtPreviewQuality || _settings.PreferOmtPreviewStream, _settings.AudioOutputDeviceId);
-                SetStatusPill("OMT", "#0891B2", "OMT 수신 연결 중...");
+                SetStatusPill("OMT", "#0891B2", "OMT connecting...");
+                break;
+
+            case SourceKind.Ndi:
+                OmtImage.Visibility = Visibility.Visible;
+                _ndiEngine ??= new NdiVideoEngine(OmtImage);
+                _ndiEngine.SetAudioState(_isAudioActive, _config.VolumeGain, _settings.AudioOutputDeviceId);
+                _ndiEngine.Start(_config.Url, _config.NdiLowBandwidth || _settings.PreferNdiLowBandwidth, _settings.AudioOutputDeviceId);
+                SetStatusPill("NDI", "#0EA5E9", "NDI connecting...");
                 break;
 
             case SourceKind.Srt:
@@ -270,14 +310,14 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
                 {
                     _mpvHost = new MpvHostControl();
                     _mpvHost.VideoDoubleClicked += () => Dispatcher.Invoke(() => MaximizeToggleRequested?.Invoke(SlotIndex));
-                    _mpvHost.VideoInteracted += () => Dispatcher.Invoke(() => SlotTargeted?.Invoke(SlotIndex));
+                    _mpvHost.VideoInteracted += () => Dispatcher.Invoke(() => { if (!_settings.HoverLock) SlotTargeted?.Invoke(SlotIndex); });
                     MpvContainer.Content = _mpvHost;
                 }
                 _mpvHost.SetAudioState(_isAudioActive, _config.VolumeGain);
                 _mpvHost.Load(_config, _settings);
                 SetStatusPill(_config.Kind == SourceKind.Local ? "LOCAL" : _config.PlatformLabel,
                     _config.Kind == SourceKind.Local ? "#DB2777" : "#10B981",
-                    "디코더 연결 중...");
+                    "Connecting decoder...");
                 break;
         }
     }
@@ -307,7 +347,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
                             var msgType = t.GetString();
                             if (msgType == "mv_slot_focus")
                             {
-                                Dispatcher.Invoke(() => SlotTargeted?.Invoke(SlotIndex));
+                                Dispatcher.Invoke(() => { if (!_settings.HoverLock) SlotTargeted?.Invoke(SlotIndex); });
                             }
                             else if (msgType == "mv_shortcut")
                             {
@@ -350,10 +390,12 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
                 WebPlayer.CoreWebView2.NavigationCompleted += async (_, _) =>
                 {
                     await WebView2SharedEnvironment.ApplyCropAndGainAsync(WebPlayer, _config.WebCropEnabled, _config.VolumeGain);
+                    await WebView2SharedEnvironment.ApplyHoverLockAsync(WebPlayer, _settings.HoverLock);
                     if (_config.WebCropEnabled)
                     {
                         await Task.Delay(1500);
                         await WebView2SharedEnvironment.ApplyCropAndGainAsync(WebPlayer, _config.WebCropEnabled, _config.VolumeGain);
+                        await WebView2SharedEnvironment.ApplyHoverLockAsync(WebPlayer, _settings.HoverLock);
                     }
                 };
                 _webInitialized = true;
@@ -387,6 +429,10 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         {
             _omtEngine.SetAudioState(_isAudioActive, _config.VolumeGain, _settings.AudioOutputDeviceId);
         }
+        else if (_config.Kind == SourceKind.Ndi && _ndiEngine != null)
+        {
+            _ndiEngine.SetAudioState(_isAudioActive, _config.VolumeGain, _settings.AudioOutputDeviceId);
+        }
         else if (_mpvHost != null)
         {
             _mpvHost.SetAudioState(_isAudioActive, _config.VolumeGain);
@@ -395,11 +441,12 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
 
     public async void SyncToLiveOrReload()
     {
+        _reconnectAttempts = 0;
         if (_config.Kind == SourceKind.Web && _webInitialized)
         {
             await WebView2SharedEnvironment.SyncLiveAsync(WebPlayer);
         }
-        else if (_config.Kind is SourceKind.Srt or SourceKind.Rtmp or SourceKind.Omt)
+        else if (_config.Kind is SourceKind.Srt or SourceKind.Rtmp or SourceKind.Omt or SourceKind.Ndi)
         {
             LoadActiveSource();
         }
@@ -417,11 +464,14 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         if (_disposed || _isSleeping || _config.Kind == SourceKind.Empty || string.IsNullOrWhiteSpace(_config.Url))
         {
             SetVuBars(0, 0);
+            CloseActiveBlackEvent();
             return;
         }
 
         double vuHeight = Math.Max(20, VuMeterPanel.ActualHeight - 10);
         bool alertTriggered = false;
+        bool isSilentNow = false;
+        bool isBlackNow = false;
 
         if (_config.Kind == SourceKind.Omt && _omtEngine != null)
         {
@@ -431,6 +481,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
 
             if (_omtEngine.IsConnected)
             {
+                _reconnectAttempts = 0;
                 SetStatusPill("⚡ OMT", "#0891B2", _omtEngine.StatsText);
                 if (_omtEngine.ReceivedVideoFrames != _lastFrameCount)
                 {
@@ -440,35 +491,58 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
                 else if (_settings.EnableFreezeAlert && (DateTime.UtcNow - _lastFrameChangeUtc).TotalSeconds > 5)
                 {
                     alertTriggered = true;
-                    SetStatusPill("⚠ FREEZE", "#DC2626", "OMT 프레임 정지 감지");
+                    SetStatusPill("⚠ FREEZE", "#DC2626", Services.L10n.T("OMT 프레임 정지 감지", "OMT Freeze Detected"));
                 }
 
-                if (_settings.SilenceAlertThresholdDb < 0 && _omtEngine.PeakLeftDb <= _settings.SilenceAlertThresholdDb)
-                {
-                    if (_silenceStartUtc == DateTime.MinValue) _silenceStartUtc = DateTime.UtcNow;
-                    if ((DateTime.UtcNow - _silenceStartUtc).TotalSeconds >= _settings.SilenceAlertDurationSec)
-                    {
-                        alertTriggered = true;
-                        SetStatusPill("⚠ SILENCE", "#D97706", $"무음 감지 ({_omtEngine.PeakLeftDb:F0} dB)");
-                    }
-                }
-                else
-                {
-                    _silenceStartUtc = DateTime.MinValue;
-                }
+                isBlackNow = _omtEngine.IsCurrentFrameBlack;
+                double peakDb = Math.Max(_omtEngine.PeakLeftDb, _omtEngine.PeakRightDb);
+                isSilentNow = _settings.SilenceAlertThresholdDb < 0 && peakDb <= _settings.SilenceAlertThresholdDb;
             }
             else
             {
                 alertTriggered = true;
-                SetStatusPill("⚠ OFFLINE", "#DC2626", _omtEngine.StatsText);
+                SetStatusPill($"⚠ RECONNECT #{_reconnectAttempts}", "#DC2626", _omtEngine.StatsText);
+                TryAutoReconnect();
+            }
+        }
+        else if (_config.Kind == SourceKind.Ndi && _ndiEngine != null)
+        {
+            double lNorm = Math.Clamp((_ndiEngine.PeakLeftDb + 60.0) / 60.0, 0, 1);
+            double rNorm = Math.Clamp((_ndiEngine.PeakRightDb + 60.0) / 60.0, 0, 1);
+            SetVuBars(lNorm * vuHeight, rNorm * vuHeight);
+
+            if (_ndiEngine.IsConnected)
+            {
+                _reconnectAttempts = 0;
+                SetStatusPill("⚡ NDI", "#0EA5E9", _ndiEngine.StatsText);
+                if (_ndiEngine.ReceivedVideoFrames != _lastFrameCount)
+                {
+                    _lastFrameCount = _ndiEngine.ReceivedVideoFrames;
+                    _lastFrameChangeUtc = DateTime.UtcNow;
+                }
+                else if (_settings.EnableFreezeAlert && (DateTime.UtcNow - _lastFrameChangeUtc).TotalSeconds > 5)
+                {
+                    alertTriggered = true;
+                    SetStatusPill("⚠ FREEZE", "#DC2626", Services.L10n.T("NDI 프레임 정지 감지", "NDI Freeze Detected"));
+                }
+
+                isBlackNow = _ndiEngine.IsCurrentFrameBlack;
+                double peakDb = Math.Max(_ndiEngine.PeakLeftDb, _ndiEngine.PeakRightDb);
+                isSilentNow = _settings.SilenceAlertThresholdDb < 0 && peakDb <= _settings.SilenceAlertThresholdDb;
+            }
+            else
+            {
+                alertTriggered = true;
+                SetStatusPill($"⚠ RECONNECT #{_reconnectAttempts}", "#DC2626", _ndiEngine.StatsText);
                 TryAutoReconnect();
             }
         }
         else if (_config.Kind is SourceKind.Srt or SourceKind.Rtmp or SourceKind.Local && _mpvHost != null)
         {
-            var (pos, dur, idle, paused, stats, frames) = _mpvHost.PollStats();
+            var (pos, dur, idle, paused, eof, stats, frames) = _mpvHost.PollStats();
             if (_config.Kind == SourceKind.Local)
             {
+                _lastLocalPos = pos;
                 LocalPlayBtn.Content = paused ? "▶" : "⏸";
                 if (!_isDraggingSeek && dur > 0)
                 {
@@ -477,16 +551,30 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
                 }
                 LocalTimeText.Text = $"{FormatSeconds(pos)} / {FormatSeconds(dur)}";
                 SetStatusPill(paused ? "⏸ PAUSE" : "▶ PLAY", "#DB2777", stats);
+
+                // Auto-Next on EOF when Loop is off
+                if (eof && _config.LocalAutoNext && !_config.LocalLoop && !_eofHandled)
+                {
+                    _eofHandled = true;
+                    AdvanceLocalPlaylist();
+                }
+
                 if (!idle && !paused)
                 {
                     var (al, ar) = Services.ProcessAudioMeterService.GetAppPeak(_settings.AudioOutputDeviceId);
-                    if (_isAudioActive && (al > 0.002f || ar > 0.002f))
-                        SetVuBars(Math.Clamp(al * 1.4, 0.04, 1.0) * vuHeight, Math.Clamp(ar * 1.4, 0.04, 1.0) * vuHeight);
+                    if (_isAudioActive)
+                    {
+                        float peak = Math.Max(al, ar);
+                        double db = peak > 0.00001f ? Math.Max(-60, 20 * Math.Log10(peak)) : -60;
+                        isSilentNow = _settings.SilenceAlertThresholdDb < 0 && db <= _settings.SilenceAlertThresholdDb;
+                        SetVuBars(Math.Clamp(al * 1.4, 0.02, 1.0) * vuHeight, Math.Clamp(ar * 1.4, 0.02, 1.0) * vuHeight);
+                    }
                     else
                     {
                         double simLvl = 0.28 + _rng.NextDouble() * 0.38;
                         SetVuBars(simLvl * vuHeight, Math.Clamp(simLvl + (_rng.NextDouble() * 0.1 - 0.05), 0, 1) * vuHeight);
                     }
+                    isBlackNow = SampleHwndBlackThrottled(_mpvHost.VideoHwnd);
                 }
                 else SetVuBars(0, 0);
             }
@@ -495,21 +583,28 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
                 if (idle)
                 {
                     alertTriggered = true;
-                    SetStatusPill("⚠ RECONNECT", "#DC2626", "스트림 끊김 — 자동 재연결 대기");
+                    SetStatusPill($"⚠ RECONNECT #{_reconnectAttempts}", "#DC2626", stats);
                     SetVuBars(0, 0);
                     TryAutoReconnect();
                 }
                 else
                 {
+                    _reconnectAttempts = 0;
                     SetStatusPill("● LIVE", "#10B981", stats);
                     var (al, ar) = Services.ProcessAudioMeterService.GetAppPeak(_settings.AudioOutputDeviceId);
-                    if (_isAudioActive && (al > 0.002f || ar > 0.002f))
-                        SetVuBars(Math.Clamp(al * 1.4, 0.04, 1.0) * vuHeight, Math.Clamp(ar * 1.4, 0.04, 1.0) * vuHeight);
+                    if (_isAudioActive)
+                    {
+                        float peak = Math.Max(al, ar);
+                        double db = peak > 0.00001f ? Math.Max(-60, 20 * Math.Log10(peak)) : -60;
+                        isSilentNow = _settings.SilenceAlertThresholdDb < 0 && db <= _settings.SilenceAlertThresholdDb;
+                        SetVuBars(Math.Clamp(al * 1.4, 0.02, 1.0) * vuHeight, Math.Clamp(ar * 1.4, 0.02, 1.0) * vuHeight);
+                    }
                     else
                     {
                         double simLvl = 0.25 + _rng.NextDouble() * 0.42;
                         SetVuBars(simLvl * vuHeight, Math.Clamp(simLvl + (_rng.NextDouble() * 0.1 - 0.05), 0, 1) * vuHeight);
                     }
+                    isBlackNow = SampleHwndBlackThrottled(_mpvHost.VideoHwnd);
                     if (frames != _lastFrameCount)
                     {
                         _lastFrameCount = frames;
@@ -518,7 +613,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
                     else if (_settings.EnableFreezeAlert && (DateTime.UtcNow - _lastFrameChangeUtc).TotalSeconds > 6)
                     {
                         alertTriggered = true;
-                        SetStatusPill("⚠ FREEZE", "#DC2626", "영상 멈춤 감지");
+                        SetStatusPill("⚠ FREEZE", "#DC2626", Services.L10n.T("영상 멈춤 감지", "Video Freeze Detected"));
                     }
                 }
             }
@@ -530,8 +625,13 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
             {
                 int bpid = (int)WebPlayer.CoreWebView2.BrowserProcessId;
                 var (wl, wr) = Services.ProcessAudioMeterService.GetWebPeak(_settings.AudioOutputDeviceId, bpid);
-                if (_isAudioActive && (wl > 0.002f || wr > 0.002f))
-                    SetVuBars(Math.Clamp(wl * 1.4, 0.05, 1.0) * vuHeight, Math.Clamp(wr * 1.4, 0.05, 1.0) * vuHeight);
+                if (_isAudioActive)
+                {
+                    float peak = Math.Max(wl, wr);
+                    double db = peak > 0.00001f ? Math.Max(-60, 20 * Math.Log10(peak)) : -60;
+                    isSilentNow = _settings.SilenceAlertThresholdDb < 0 && db <= _settings.SilenceAlertThresholdDb;
+                    SetVuBars(Math.Clamp(wl * 1.4, 0.02, 1.0) * vuHeight, Math.Clamp(wr * 1.4, 0.02, 1.0) * vuHeight);
+                }
                 else
                 {
                     double lvl = 0.30 + _rng.NextDouble() * 0.45;
@@ -540,19 +640,78 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
             }
             else
             {
+                isSilentNow = _settings.SilenceAlertThresholdDb < 0;
                 SetVuBars(2, 2);
             }
-            SetStatusPill("● LIVE", "#DC2626", $"{_config.PlatformLabel} · WebView2" + (_config.WebCropEnabled ? " · Crop ON" : ""));
+            SetStatusPill("● LIVE", "#DC2626", $"{_config.PlatformLabel} | WebView2" + (_config.WebCropEnabled ? " | Crop ON" : ""));
         }
 
-        if (alertTriggered && !_isAudioActive)
+        // Full-black detection + real-time wall-clock black event logging
+        if (_settings.EnableBlackAlert && isBlackNow)
+        {
+            if (_blackStartUtc == DateTime.MinValue) _blackStartUtc = DateTime.UtcNow;
+            if ((DateTime.UtcNow - _blackStartUtc).TotalSeconds >= _settings.BlackAlertDurationSec)
+            {
+                alertTriggered = true;
+                SetStatusPill("⚠ BLACK", "#DC2626", Services.L10n.T("블랙 화면 감지 (로그 기록됨)", "Black Screen Detected (Logged)"));
+                if (!_blackLogged)
+                {
+                    _blackLogged = true;
+                    Services.BlackEventLogger.LogBlackStart(SlotIndex + 1, _config.Name, _config.Url);
+                }
+            }
+        }
+        else
+        {
+            CloseActiveBlackEvent();
+        }
+
+        // Silence detection: border-only red highlight when <= -60dB persists for 1s (configurable)
+        bool silenceBorderAlert = false;
+        if (isSilentNow)
+        {
+            if (_silenceStartUtc == DateTime.MinValue) _silenceStartUtc = DateTime.UtcNow;
+            if ((DateTime.UtcNow - _silenceStartUtc).TotalSeconds >= Math.Max(0.5, _settings.SilenceAlertDurationSec))
+                silenceBorderAlert = true;
+        }
+        else
+        {
+            _silenceStartUtc = DateTime.MinValue;
+        }
+
+        if (alertTriggered || silenceBorderAlert)
         {
             OuterBorder.BorderBrush = (Brush)FindResource("DangerBrush");
         }
-        else if (!_isAudioActive)
+        else if (_isAudioActive)
+        {
+            OuterBorder.BorderBrush = (Brush)FindResource("AudioActiveBrush");
+        }
+        else
         {
             OuterBorder.BorderBrush = (Brush)FindResource("BorderBrushTheme");
         }
+    }
+
+    private bool SampleHwndBlackThrottled(IntPtr hwnd)
+    {
+        if (!_settings.EnableBlackAlert || hwnd == IntPtr.Zero) return false;
+        if ((DateTime.UtcNow - _lastHwndBlackCheckUtc).TotalMilliseconds < 950)
+            return _lastHwndBlackResult;
+        _lastHwndBlackCheckUtc = DateTime.UtcNow;
+        _lastHwndBlackResult = Services.BlackEventLogger.IsHwndAllBlack(hwnd);
+        return _lastHwndBlackResult;
+    }
+
+    private void CloseActiveBlackEvent()
+    {
+        if (_blackLogged && _blackStartUtc != DateTime.MinValue)
+        {
+            double dur = (DateTime.UtcNow - _blackStartUtc).TotalSeconds;
+            Services.BlackEventLogger.LogBlackEnd(SlotIndex + 1, _config.Name, dur, _config.Url);
+        }
+        _blackLogged = false;
+        _blackStartUtc = DateTime.MinValue;
     }
 
     private void TryAutoReconnect()
@@ -560,6 +719,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         if (_settings.AutoReconnectSeconds <= 0) return;
         if ((DateTime.UtcNow - _lastReconnectAttemptUtc).TotalSeconds < _settings.AutoReconnectSeconds) return;
         _lastReconnectAttemptUtc = DateTime.UtcNow;
+        _reconnectAttempts++;
         LoadActiveSource();
     }
 
@@ -821,8 +981,66 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
     private void LocalLoopBtn_Click(object sender, RoutedEventArgs e)
     {
         _config.LocalLoop = !_config.LocalLoop;
+        if (_config.LocalLoop) _config.LocalAutoNext = false;
         _mpvHost?.SetLoop(_config.LocalLoop);
         UpdateHeaderAndChrome();
+    }
+
+    private void LocalAutoNextBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _config.LocalAutoNext = !_config.LocalAutoNext;
+        if (_config.LocalAutoNext)
+        {
+            _config.LocalLoop = false;
+            _mpvHost?.SetLoop(false);
+        }
+        UpdateHeaderAndChrome();
+    }
+
+    private void LocalAbBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_abLoopA.HasValue)
+        {
+            _abLoopA = _lastLocalPos;
+            _abLoopB = null;
+            _mpvHost?.SetAbLoop(_abLoopA, null);
+        }
+        else if (!_abLoopB.HasValue)
+        {
+            if (_lastLocalPos > _abLoopA.Value + 0.3)
+            {
+                _abLoopB = _lastLocalPos;
+                _mpvHost?.SetAbLoop(_abLoopA, _abLoopB);
+            }
+            else
+            {
+                _abLoopA = null;
+                _abLoopB = null;
+                _mpvHost?.SetAbLoop(null, null);
+            }
+        }
+        else
+        {
+            _abLoopA = null;
+            _abLoopB = null;
+            _mpvHost?.SetAbLoop(null, null);
+        }
+        UpdateHeaderAndChrome();
+    }
+
+    private void AdvanceLocalPlaylist()
+    {
+        var items = LocalFileCombo.Items.Cast<ComboBoxItem>()
+            .Select(i => i.Tag as string)
+            .Where(p => !string.IsNullOrWhiteSpace(p) && File.Exists(p))
+            .ToList();
+        if (items.Count <= 1) return;
+        int cur = items.FindIndex(p => string.Equals(p, _config.Url, StringComparison.OrdinalIgnoreCase));
+        string next = items[(cur + 1) % items.Count]!;
+        _config.Url = next;
+        UrlBox.Text = next;
+        UpdateHeaderAndChrome();
+        LoadActiveSource();
     }
 
     private void LocalSpeedBtn_Click(object sender, RoutedEventArgs e)
@@ -845,8 +1063,10 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        CloseActiveBlackEvent();
         _pollTimer.Stop();
         _omtEngine?.Dispose();
+        _ndiEngine?.Dispose();
         _mpvHost?.Dispose();
         try { WebPlayer.Dispose(); } catch { }
     }

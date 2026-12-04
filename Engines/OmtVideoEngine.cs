@@ -31,6 +31,7 @@ public sealed class OmtVideoEngine : IDisposable
     public double PeakLeftDb { get; private set; } = -60;
     public double PeakRightDb { get; private set; } = -60;
     public bool IsConnected { get; private set; }
+    public bool IsCurrentFrameBlack { get; private set; }
     public long ReceivedVideoFrames { get; private set; }
     public string StatsText { get; private set; } = "OMT 연결 대기";
 
@@ -114,7 +115,7 @@ public sealed class OmtVideoEngine : IDisposable
                             double mbps = ((stats.BytesReceived - lastBytes) * 8.0) / (sec * 1_000_000.0);
                             lastBytes = stats.BytesReceived;
                             lastStatTime = now;
-                            StatsText = $"{frame.Width}x{frame.Height} · {frame.FrameRate:F1}fps · {Math.Max(0, mbps):F1} Mbps · drop {stats.FramesDropped}";
+                            StatsText = $"VMX1 4:2:2 | {frame.Width}x{frame.Height} | {frame.FrameRate:F1}fps | {Math.Max(0, mbps):F1} Mbps | Drop {stats.FramesDropped}";
                         }
                     }
                     else if (frame.Type == OMTFrameType.Audio && frame.Data != IntPtr.Zero && frame.SamplesPerChannel > 0)
@@ -143,6 +144,8 @@ public sealed class OmtVideoEngine : IDisposable
         int srcStride = frame.Stride > 0 ? frame.Stride : w * 4;
         int copyBytes = Math.Min(frame.DataLength, srcStride * h);
         if (copyBytes <= 0) return;
+
+        IsCurrentFrameBlack = BlackEventLogger.IsBgraFrameBlack((byte*)frame.Data, w, h, srcStride, copyBytes);
 
         // Copy frame buffer off the receive thread before handing to UI thread
         var managedCopy = new byte[copyBytes];

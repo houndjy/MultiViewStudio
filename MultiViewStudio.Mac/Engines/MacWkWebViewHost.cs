@@ -36,6 +36,7 @@ public sealed class MacWkWebViewHost : NativeControlHost
     private bool _isMuted = true;
     private int _gain = 100;
     private bool _cropEnabled;
+    private bool _hoverLocked;
 
     private static void EnsureWebKitLoaded()
     {
@@ -82,7 +83,7 @@ public sealed class MacWkWebViewHost : NativeControlHost
                     if (e.ctrlKey || e.altKey || e.metaKey) return;
                     if (isEditable(document.activeElement) || isEditable(e.target)) return;
                     const c = e.code || '';
-                    if (/^(Digit|Numpad)[1-9]$/.test(c) || c === 'KeyM' || c === 'KeyH') {
+                    if (/^(Digit|Numpad)[1-9]$/.test(c) || c === 'KeyM' || c === 'KeyH' || c === 'F10' || c === 'F11' || c === 'Tab') {
                       e.preventDefault();
                       e.stopImmediatePropagation();
                     }
@@ -190,11 +191,12 @@ public sealed class MacWkWebViewHost : NativeControlHost
         EvalJs("document.querySelectorAll('video').forEach(v=>{if(v.seekable&&v.seekable.length>0){const e=v.seekable.end(v.seekable.length-1);if(isFinite(e)&&e-v.currentTime>1.5)v.currentTime=Math.max(0,e-0.5);}v.play().catch(()=>{});});");
     }
 
-    public void SetAudioAndCrop(bool unmuted, int gainPercent, bool cropEnabled)
+    public void SetAudioAndCrop(bool unmuted, int gainPercent, bool cropEnabled, bool hoverLocked = false)
     {
         _isMuted = !unmuted;
         _gain = Math.Clamp(gainPercent, 0, 200);
         _cropEnabled = cropEnabled;
+        _hoverLocked = hoverLocked;
         ApplyAudioAndCrop();
     }
 
@@ -219,7 +221,14 @@ public sealed class MacWkWebViewHost : NativeControlHost
               const muted = {{(_isMuted ? "true" : "false")}};
               const vol = {{gain.ToString(System.Globalization.CultureInfo.InvariantCulture)}};
               const crop = {{(_cropEnabled ? "true" : "false")}};
+              const hlock = {{(_hoverLocked ? "true" : "false")}};
               document.querySelectorAll('video, audio').forEach(m => { try { m.muted = muted; m.volume = vol; } catch {} });
+              const hid = '__mv_mac_hlock__';
+              let hst = document.getElementById(hid);
+              if (hlock) {
+                if (!hst) { hst = document.createElement('style'); hst.id = hid; document.head.appendChild(hst); }
+                hst.textContent = 'html,body,*{pointer-events:none!important;cursor:default!important;}';
+              } else if (hst) { hst.remove(); }
               const sid = '__mv_mac_crop__';
               let st = document.getElementById(sid);
               if (crop) {

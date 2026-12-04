@@ -14,11 +14,14 @@ public partial class SettingsWindow : Window
         InitializeComponent();
         Settings = new AppSettings
         {
+            Language = current.Language,
             IsDarkTheme = current.IsDarkTheme,
             LastLayout = current.LastLayout,
             LastPresetName = current.LastPresetName,
             ShowStatsOverlay = current.ShowStatsOverlay,
             CleanView = current.CleanView,
+            HoverLock = current.HoverLock,
+            ShowClock = current.ShowClock,
             AlwaysOnTop = current.AlwaysOnTop,
             AudioOutputDeviceId = current.AudioOutputDeviceId,
             AudioOutputDeviceName = current.AudioOutputDeviceName,
@@ -28,11 +31,14 @@ public partial class SettingsWindow : Window
             WebMaxQualityMulti = current.WebMaxQualityMulti,
             LimitMultiViewFpsTo30 = current.LimitMultiViewFpsTo30,
             PreferOmtPreviewStream = current.PreferOmtPreviewStream,
+            PreferNdiLowBandwidth = current.PreferNdiLowBandwidth,
             PreferEmbeddedWebView2 = current.PreferEmbeddedWebView2,
             AutoReconnectSeconds = current.AutoReconnectSeconds,
             SilenceAlertThresholdDb = current.SilenceAlertThresholdDb,
             SilenceAlertDurationSec = current.SilenceAlertDurationSec,
             EnableFreezeAlert = current.EnableFreezeAlert,
+            EnableBlackAlert = current.EnableBlackAlert,
+            BlackAlertDurationSec = current.BlackAlertDurationSec,
             ShowVuMeters = current.ShowVuMeters,
             EnableHttpApi = current.EnableHttpApi,
             HttpApiPort = current.HttpApiPort,
@@ -45,8 +51,11 @@ public partial class SettingsWindow : Window
         AudioDeviceCombo.ItemsSource = devices;
         AudioDeviceCombo.SelectedItem = devices.FirstOrDefault(d => d.Id == Settings.AudioOutputDeviceId) ?? devices[0];
 
+        LanguageCombo.SelectedIndex = string.Equals(Settings.Language, "en", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+
         GlobalHotkeyCheck.IsChecked = Settings.EnableGlobalHotkeys;
         LoudnessNormCheck.IsChecked = Settings.EnableLoudnessNormalize;
+        ShowClockCheck.IsChecked = Settings.ShowClock;
 
         foreach (ComboBoxItem item in HwDecCombo.Items)
         {
@@ -60,11 +69,14 @@ public partial class SettingsWindow : Window
 
         LimitFpsCheck.IsChecked = Settings.LimitMultiViewFpsTo30;
         OmtPreviewPrefCheck.IsChecked = Settings.PreferOmtPreviewStream;
+        NdiLowBwPrefCheck.IsChecked = Settings.PreferNdiLowBandwidth;
         PreferEmbeddedWv2Check.IsChecked = Settings.PreferEmbeddedWebView2;
 
         ReconnectSecInput.Text = Settings.AutoReconnectSeconds.ToString();
         SilenceDbInput.Text = Settings.SilenceAlertThresholdDb.ToString();
+        SilenceSecInput.Text = Settings.SilenceAlertDurationSec.ToString();
         FreezeAlertCheck.IsChecked = Settings.EnableFreezeAlert;
+        BlackAlertCheck.IsChecked = Settings.EnableBlackAlert;
         ShowVuCheck.IsChecked = Settings.ShowVuMeters;
 
         HttpApiCheck.IsChecked = Settings.EnableHttpApi;
@@ -72,6 +84,27 @@ public partial class SettingsWindow : Window
         HttpApiKeyInput.Text = Settings.HttpApiKey;
         InPrivateCheck.IsChecked = Settings.UseInPrivateWebMode;
         ClearOnExitCheck.IsChecked = Settings.ClearWebSessionOnExit;
+
+        if (L10n.IsEn)
+        {
+            Title = "Settings — MultiView Studio";
+            TabAudio.Header = "Audio & Hotkeys";
+            TabPerf.Header = "Performance & Decode";
+            TabAlerts.Header = "Stability & Alerts";
+        }
+    }
+
+    private void OpenBlackLogs_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = BlackEventLogger.LogDirectory,
+                UseShellExecute = true
+            });
+        }
+        catch { }
     }
 
     private void OpenLoginWindow_Click(object sender, RoutedEventArgs e)
@@ -102,19 +135,26 @@ public partial class SettingsWindow : Window
             Settings.AudioOutputDeviceId = dev.Id;
             Settings.AudioOutputDeviceName = dev.FriendlyName;
         }
+        if (LanguageCombo.SelectedItem is ComboBoxItem langItem && langItem.Tag is string langCode)
+            Settings.Language = langCode;
+
         Settings.EnableGlobalHotkeys = GlobalHotkeyCheck.IsChecked == true;
         Settings.EnableLoudnessNormalize = LoudnessNormCheck.IsChecked == true;
+        Settings.ShowClock = ShowClockCheck.IsChecked == true;
 
         if (HwDecCombo.SelectedItem is ComboBoxItem hwItem && hwItem.Tag is string hw)
             Settings.HardwareDecoder = hw;
 
         Settings.LimitMultiViewFpsTo30 = LimitFpsCheck.IsChecked == true;
         Settings.PreferOmtPreviewStream = OmtPreviewPrefCheck.IsChecked == true;
+        Settings.PreferNdiLowBandwidth = NdiLowBwPrefCheck.IsChecked == true;
         Settings.PreferEmbeddedWebView2 = PreferEmbeddedWv2Check.IsChecked == true;
 
         Settings.AutoReconnectSeconds = int.TryParse(ReconnectSecInput.Text, out int rc) ? Math.Max(0, rc) : 3;
-        Settings.SilenceAlertThresholdDb = int.TryParse(SilenceDbInput.Text, out int db) ? db : -50;
+        Settings.SilenceAlertThresholdDb = int.TryParse(SilenceDbInput.Text, out int db) ? db : -60;
+        Settings.SilenceAlertDurationSec = int.TryParse(SilenceSecInput.Text, out int ssec) ? Math.Max(1, ssec) : 1;
         Settings.EnableFreezeAlert = FreezeAlertCheck.IsChecked == true;
+        Settings.EnableBlackAlert = BlackAlertCheck.IsChecked == true;
         Settings.ShowVuMeters = ShowVuCheck.IsChecked == true;
 
         Settings.EnableHttpApi = HttpApiCheck.IsChecked == true;

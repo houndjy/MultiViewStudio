@@ -193,9 +193,13 @@
               Padding="6,4"
               Visibility="Collapsed">
         <StackPanel>
-          <!-- Row A: Local Video File Dropdown + Folder + Loop + Speed -->
+          <!-- Row A: Local Video File Dropdown + Folder + Loop + A-B + AutoNext + Speed -->
           <DockPanel Margin="0,0,0,4">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="4,0,0,0">
+              <Button x:Name="LocalAbBtn" Content="A-B" Style="{StaticResource MvButtonStyle}" Padding="5,1" Margin="0,0,3,0"
+                      ToolTip="A-B 구간 반복 (클릭: A 설정 → B 설정 → 해제)" Click="LocalAbBtn_Click" />
+              <Button x:Name="LocalAutoNextBtn" Content="⏭" Style="{StaticResource MvButtonStyle}" Padding="5,1" Margin="0,0,3,0"
+                      ToolTip="자동 연속 재생 (Auto-Next)" Click="LocalAutoNextBtn_Click" />
               <Button x:Name="LocalLoopBtn" Content="🔁" Style="{StaticResource MvButtonStyle}" Padding="5,1" Margin="0,0,3,0"
                       ToolTip="반복 재생 (Loop)" Click="LocalLoopBtn_Click" />
               <Button x:Name="LocalSpeedBtn" Content="1.0x" Style="{StaticResource MvButtonStyle}" Padding="5,1" Margin="0,0,3,0"

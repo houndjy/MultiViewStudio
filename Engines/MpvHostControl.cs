@@ -24,6 +24,7 @@ public sealed class MpvHostControl : HwndHost
 
     private IntPtr _hwnd;
     private IntPtr _mpv;
+    private readonly SrtStatsBridge _srtBridge = new();
     private bool _disposed;
     private string? _pendingUrl;
     private SlotConfig? _pendingConfig;
@@ -35,6 +36,7 @@ public sealed class MpvHostControl : HwndHost
     public event Action? VideoInteracted;
 
     public bool IsMpvInitialized => _mpv != IntPtr.Zero;
+    public IntPtr VideoHwnd => _hwnd;
 
     protected override HandleRef BuildWindowCore(HandleRef hwndParent)
     {
@@ -155,12 +157,13 @@ public sealed class MpvHostControl : HwndHost
         if (_mpv == IntPtr.Zero) return;
         try
         {
+            _srtBridge.Stop();
             bool isLive = config.Kind is SourceKind.Srt or SourceKind.Rtmp;
             if (isLive)
             {
                 LibMpvInterop.mpv_set_property_string(_mpv, "profile", "low-latency");
                 LibMpvInterop.mpv_set_property_string(_mpv, "cache", "no");
-                LibMpvInterop.mpv_set_property_string(_mpv, "demuxer-lavf-o", "fflags=+nobuffer+discardcorrupt");
+                LibMpvInterop.mpv_set_property_string(_mpv, "demuxer-lavf-o", "fflags=+nobuffer+discardcorrupt,reconnect=1,reconnect_streamed=1,reconnect_delay_max=3");
                 LibMpvInterop.mpv_set_property_string(_mpv, "loop-file", "no");
                 LibMpvInterop.mpv_set_property_string(_mpv, "speed", "1.0");
             }
@@ -180,6 +183,12 @@ public sealed class MpvHostControl : HwndHost
             {
                 Stop();
                 return;
+            }
+
+            // Route SRT through official Haivision srt-live-transmit bridge for exact RTT/Retrans/Loss telemetry
+            if (config.Kind == SourceKind.Srt && _srtBridge.TryStart(targetUrl))
+            {
+                targetUrl = _srtBridge.LocalUdpUrl;
             }
 
             LibMpvInterop.mpv_set_property_string(_mpv, "pause", "no");
@@ -215,6 +224,7 @@ public sealed class MpvHostControl : HwndHost
 
     public void Stop()
     {
+        _srtBridge.Stop();
         if (_mpv == IntPtr.Zero) return;
         try { LibMpvInterop.Command(_mpv, "stop"); } catch { }
     }
@@ -266,38 +276,64 @@ public sealed class MpvHostControl : HwndHost
         try { LibMpvInterop.mpv_set_property(_mpv, "speed", LibMpvInterop.MpvFormatDouble, ref speed); } catch { }
     }
 
-    public (double TimePos, double Duration, bool IsIdle, bool IsPaused, string StatsText, long FrameCount) PollStats()
+    public void SetAbLoop(double? aSec, double? bSec)
+    {
+        if (_mpv == IntPtr.Zero) return;
+        try
+        {
+            LibMpvInterop.mpv_set_property_string(_mpv, "ab-loop-a",
+                aSec.HasValue ? aSec.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) : "no");
+            LibMpvInterop.mpv_set_property_string(_mpv, "ab-loop-b",
+                bSec.HasValue ? bSec.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) : "no");
+        }
+        catch { }
+    }
+
+    public (double TimePos, double Duration, bool IsIdle, bool IsPaused, bool IsEof, string StatsText, long FrameCount) PollStats()
     {
         if (_mpv == IntPtr.Zero)
-            return (0, 0, true, false, "libmpv 미초기화", 0);
+            return (0, 0, true, false, false, "libmpv 미초기화", 0);
 
         try
         {
             bool idle = LibMpvInterop.GetPropertyString(_mpv, "idle-active") == "yes";
             bool paused = LibMpvInterop.GetPropertyString(_mpv, "pause") == "yes";
+            bool eof = LibMpvInterop.GetPropertyString(_mpv, "eof-reached") == "yes";
             double pos = LibMpvInterop.GetPropertyDouble(_mpv, "time-pos") ?? 0;
             double dur = LibMpvInterop.GetPropertyDouble(_mpv, "duration") ?? 0;
+            string codec = (LibMpvInterop.GetPropertyString(_mpv, "video-codec") ?? "").Split(' ')[0].ToUpperInvariant();
+            if (string.IsNullOrWhiteSpace(codec)) codec = "VIDEO";
             long w = LibMpvInterop.GetPropertyInt64(_mpv, "video-params/w") ?? 0;
             long h = LibMpvInterop.GetPropertyInt64(_mpv, "video-params/h") ?? 0;
             double fps = LibMpvInterop.GetPropertyDouble(_mpv, "estimated-vf-fps") ?? 0;
             double bitrate = LibMpvInterop.GetPropertyDouble(_mpv, "video-bitrate") ?? 0;
+            double mbps = bitrate > 0 ? bitrate / 1_000_000.0 : _srtBridge.RecvMbps;
             long drops = LibMpvInterop.GetPropertyInt64(_mpv, "frame-drop-count") ?? 0;
             long frames = LibMpvInterop.GetPropertyInt64(_mpv, "estimated-frame-number") ?? 0;
 
-            string stats = idle
-                ? "대기 중"
-                : $"{w}x{h} · {fps:F1}fps · {(bitrate / 1_000_000.0):F1} Mbps · drop {drops}";
+            string stats;
+            if (idle)
+            {
+                stats = _srtBridge.HasLiveTelemetry ? _srtBridge.FormatStats() : "대기 중";
+            }
+            else
+            {
+                stats = $"{codec} | {w}x{h} | {fps:F1}fps | {mbps:F1} Mbps | Drop {drops}";
+                if (_pendingConfig?.Kind == SourceKind.Srt && _srtBridge.HasLiveTelemetry)
+                    stats += $" | {_srtBridge.FormatStats()}";
+            }
 
-            return (pos, dur, idle, paused, stats, frames);
+            return (pos, dur, idle, paused, eof, stats, frames);
         }
         catch
         {
-            return (0, 0, true, false, "상태 조회 실패", 0);
+            return (0, 0, true, false, false, "상태 조회 실패", 0);
         }
     }
 
     private void DestroyMpv()
     {
+        _srtBridge.Dispose();
         if (_mpv != IntPtr.Zero)
         {
             try { LibMpvInterop.mpv_terminate_destroy(_mpv); } catch { }

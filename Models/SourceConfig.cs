@@ -8,6 +8,7 @@ public enum SourceKind
     Empty,
     Web,
     Omt,
+    Ndi,
     Srt,
     Rtmp,
     Local
@@ -45,8 +46,9 @@ public class SlotConfig
     public string SrtStreamId { get; set; } = string.Empty;
     public string SrtPassphrase { get; set; } = string.Empty;
 
-    // OMT-specific options
+    // OMT / NDI options
     public bool OmtPreviewQuality { get; set; } = false;
+    public bool NdiLowBandwidth { get; set; } = true;
 
     // Local file options
     public string LocalWatchFolder { get; set; } = string.Empty;
@@ -65,6 +67,7 @@ public class SlotConfig
         "X" => "#334155",
         "FACEBOOK" => "#1D4ED8",
         "OMT" => "#06B6D4",
+        "NDI" => "#0EA5E9",
         "SRT" => "#10B981",
         "RTMP" => "#F59E0B",
         "LOCAL" => "#EC4899",

@@ -23,23 +23,40 @@
 
     <TabControl Grid.Row="1" Margin="16,12" Background="{DynamicResource PanelBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}">
       <!-- TAB 0: Audio & Hotkeys -->
-      <TabItem Header="오디오 &amp; 단축키">
+      <TabItem x:Name="TabAudio" Header="오디오 &amp; 단축키">
         <StackPanel Margin="12">
-          <TextBlock Text="오디오 출력 장치 (Windows WASAPI · libmpv / OMT 적용)" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,5" />
-          <ComboBox x:Name="AudioDeviceCombo" Style="{StaticResource MvComboBoxStyle}" DisplayMemberPath="FriendlyName" Margin="0,0,0,14" />
+          <Grid Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="12" />
+              <ColumnDefinition Width="180" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0">
+              <TextBlock Text="오디오 출력 장치 (Windows WASAPI · libmpv / OMT / NDI)" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4" />
+              <ComboBox x:Name="AudioDeviceCombo" Style="{StaticResource MvComboBoxStyle}" DisplayMemberPath="FriendlyName" />
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+              <TextBlock Text="UI 언어 / Language" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4" />
+              <ComboBox x:Name="LanguageCombo" Style="{StaticResource MvComboBoxStyle}">
+                <ComboBoxItem Content="한국어 (Korean)" Tag="ko" />
+                <ComboBoxItem Content="English" Tag="en" />
+              </ComboBox>
+            </StackPanel>
+          </Grid>
 
-          <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,0,0,12">
+          <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,0,0,10">
             <StackPanel>
-              <CheckBox x:Name="GlobalHotkeyCheck" Content="전역 단축키 활성화 (다른 프로그램 조작 중에도 Alt+1~9 오디오 전환, Alt+0 음소거)" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8" />
-              <CheckBox x:Name="LoudnessNormCheck" Content="자동 음량 평준화 (Dynamic Loudness Normalize)" Foreground="{DynamicResource TextPrimaryBrush}" />
+              <CheckBox x:Name="GlobalHotkeyCheck" Content="전역 단축키 활성화 (다른 프로그램 조작 중에도 Alt+1~9 오디오 전환, Alt+0 음소거)" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,7" />
+              <CheckBox x:Name="LoudnessNormCheck" Content="자동 음량 평준화 (Dynamic Loudness Normalize)" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,7" />
+              <CheckBox x:Name="ShowClockCheck" Content="상단 및 전체화면 실시간 시계 · 방송 경과 타이머 표시" Foreground="{DynamicResource TextPrimaryBrush}" />
             </StackPanel>
           </Border>
 
-          <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="12">
+          <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="10">
             <StackPanel>
-              <TextBlock Text="단축키 안내" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,6" />
-              <TextBlock FontFamily="Consolas" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" LineHeight="18">
-                1 ~ 9 / Numpad 1~9 : 해당 슬롯 오디오 솔로 (같은 키 재입력 시 전체 음소거)&#x0a;Shift + 1 ~ 9      : 복수 슬롯 동시 청취 토글&#x0a;Tab                : 타겟 슬롯 전체화면 확대 / 멀티뷰 복귀&#x0a;M / H / F11 / ESC  : 전체 음소거 / 클린뷰 / 전체화면 / 확대 복귀
+              <TextBlock Text="단축키 안내 / Shortcuts" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4" />
+              <TextBlock FontFamily="Consolas" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" LineHeight="17">
+                1 ~ 9 / Numpad 1~9 : 해당 슬롯 오디오 솔로 (재입력 시 전체 음소거)&#x0a;Shift + 1 ~ 9      : 복수 슬롯 동시 청취 토글&#x0a;Tab                : 타겟 슬롯 전체화면 확대 / 멀티뷰 복귀&#x0a;F9 / F10 / F11     : 상세 통계 오버레이 / 마우스 오버 잠금 / 전체화면&#x0a;M / H / ESC        : 전체 음소거 / 클린뷰 / 확대·전체화면 복귀
               </TextBlock>
             </StackPanel>
           </Border>
@@ -47,7 +64,7 @@
       </TabItem>
 
       <!-- TAB 1: Performance & Decoding -->
-      <TabItem Header="성능 &amp; 디코딩">
+      <TabItem x:Name="TabPerf" Header="성능 &amp; 디코딩">
         <StackPanel Margin="12">
           <TextBlock Text="하드웨어 가속 디코더 (libmpv)" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,5" />
           <ComboBox x:Name="HwDecCombo" Style="{StaticResource MvComboBoxStyle}" Margin="0,0,0,12">
@@ -61,6 +78,7 @@
             <StackPanel>
               <CheckBox x:Name="LimitFpsCheck" Content="다채널(5채널 이상) 모니터링 시 30fps 제한 우선 적용" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8" />
               <CheckBox x:Name="OmtPreviewPrefCheck" Content="OMT 수신 시 저부하 Preview 스트림 우선 수신" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8" />
+              <CheckBox x:Name="NdiLowBwPrefCheck" Content="NDI 수신 시 저대역폭 Preview 스트림 우선 수신" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8" />
               <CheckBox x:Name="PreferEmbeddedWv2Check" Content="내장 WebView2 독립 런타임 우선 사용 (완전 오프라인 독립 모드)" Foreground="{DynamicResource TextPrimaryBrush}" />
             </StackPanel>
           </Border>
@@ -68,29 +86,43 @@
       </TabItem>
 
       <!-- TAB 2: Stability & Alerts -->
-      <TabItem Header="안정성 &amp; 경고">
+      <TabItem x:Name="TabAlerts" Header="안정성 &amp; 경고">
         <StackPanel Margin="12">
           <Grid Margin="0,0,0,12">
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="*" />
-              <ColumnDefinition Width="12" />
+              <ColumnDefinition Width="10" />
+              <ColumnDefinition Width="*" />
+              <ColumnDefinition Width="10" />
               <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
             <StackPanel Grid.Column="0">
-              <TextBlock Text="자동 재연결 간격 (초, 0=끔)" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4" />
+              <TextBlock Text="자동 재연결 (초, 0=끔)" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4" />
               <TextBox x:Name="ReconnectSecInput" Style="{StaticResource MvTextBoxStyle}" FontFamily="Consolas" />
             </StackPanel>
             <StackPanel Grid.Column="2">
-              <TextBlock Text="무음 경고 임계치 (dB, 0=끔)" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4" />
+              <TextBlock Text="무음 임계치 (dB, 0=끔)" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4" />
               <TextBox x:Name="SilenceDbInput" Style="{StaticResource MvTextBoxStyle}" FontFamily="Consolas" />
+            </StackPanel>
+            <StackPanel Grid.Column="4">
+              <TextBlock Text="무음 지속시간 (초)" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4" />
+              <TextBox x:Name="SilenceSecInput" Style="{StaticResource MvTextBoxStyle}" FontFamily="Consolas" />
             </StackPanel>
           </Grid>
 
-          <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="12">
+          <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,0,0,10">
             <StackPanel>
-              <CheckBox x:Name="FreezeAlertCheck" Content="영상 멈춤(Freeze) 또는 스트림 끊김 감지 시 슬롯 테두리 적색 경고" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8" />
-              <CheckBox x:Name="ShowVuCheck" Content="모든 슬롯 우측 실시간 스테레오 VU 미터 표시" Foreground="{DynamicResource TextPrimaryBrush}" />
+              <CheckBox x:Name="FreezeAlertCheck" Content="영상 멈춤(Freeze) 또는 스트림 끊김 감지 시 적색 경고" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8" />
+              <CheckBox x:Name="BlackAlertCheck" Content="전체 블랙(Black Screen) 감지 및 실제 시각 로그 자동 기록" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8" />
+              <CheckBox x:Name="ShowVuCheck" Content="모든 슬롯 우측 실시간 스테레오 VU 미터 표시 (무음 지속 시 테두리만 적색 표시)" Foreground="{DynamicResource TextPrimaryBrush}" />
             </StackPanel>
+          </Border>
+
+          <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="10">
+            <DockPanel>
+              <Button DockPanel.Dock="Right" Content="블랙 로그 폴더 열기" Style="{StaticResource MvButtonStyle}" Click="OpenBlackLogs_Click" />
+              <TextBlock Text="블랙 화면 발생·복구 시각과 지속 시간이 일자별 로그 파일로 자동 저장됩니다." FontSize="11" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,10,0" />
+            </DockPanel>
           </Border>
         </StackPanel>
       </TabItem>

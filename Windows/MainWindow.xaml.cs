@@ -24,9 +24,15 @@ public partial class MainWindow : Window
     private readonly HttpControlServer _httpServer = new();
     private readonly SystemMonitorService _sysMonitor = new();
     private readonly DispatcherTimer _perfTimer;
+    private readonly DispatcherTimer _clockTimer;
     private readonly DispatcherTimer _toastTimer;
+    private bool _onAirTimerRunning;
+    private TimeSpan _onAirElapsed = TimeSpan.Zero;
+    private DateTime _onAirLastTickUtc;
+    private string _updateReleaseUrl = string.Empty;
     private bool _suppressPresetChange;
     private bool _isFullscreen;
+    private WindowState _prevWindowState = WindowState.Normal;
     private readonly bool _isSecondary;
 
     public MainWindow(bool isSecondary = false)
@@ -37,6 +43,7 @@ public partial class MainWindow : Window
             Title = "MultiView Studio — 보조 모니터 창";
 
         _settings = PresetService.LoadSettings();
+        L10n.Lang = _settings.Language;
         _presets = PresetService.LoadPresets();
         _currentPreset = _presets.FirstOrDefault(p => p.Name == _settings.LastPresetName) ?? _presets[0];
         _currentPreset.EnsureNineSlots();
@@ -66,6 +73,19 @@ public partial class MainWindow : Window
             StatusPerf.Text = $"CPU {cpu:F0}%  |  RAM {ram:F2} GB  |  NET {net:F1} Mbps";
         };
 
+        _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        _clockTimer.Tick += (_, _) =>
+        {
+            ClockText.Text = DateTime.Now.ToString("HH:mm:ss");
+            if (_onAirTimerRunning)
+            {
+                var now = DateTime.UtcNow;
+                _onAirElapsed += now - _onAirLastTickUtc;
+                _onAirLastTickUtc = now;
+                TimerBtn.Content = $"⏱ {_onAirElapsed:hh\\:mm\\:ss}";
+            }
+        };
+
         _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         _toastTimer.Tick += (_, _) =>
         {
@@ -93,12 +113,78 @@ public partial class MainWindow : Window
             ConfigureHttpApi();
         }
         UpdateStatusBar();
+        ApplyLanguage();
         _perfTimer.Start();
+        _clockTimer.Start();
+
+        if (!_isSecondary)
+            _ = CheckForUpdatesAsync();
+    }
+
+    private async Task CheckForUpdatesAsync()
+    {
+        var (hasUpdate, tag, url) = await UpdateCheckerService.CheckAsync();
+        if (hasUpdate && !string.IsNullOrWhiteSpace(url))
+        {
+            _updateReleaseUrl = url;
+            Dispatcher.Invoke(() =>
+            {
+                UpdateLinkBtn.Content = L10n.T($"⬆ 새 버전 {tag}", $"⬆ Update {tag}");
+                UpdateLinkBtn.Visibility = Visibility.Visible;
+            });
+        }
+    }
+
+    private void UpdateLinkBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_updateReleaseUrl)) return;
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = _updateReleaseUrl,
+                UseShellExecute = true
+            });
+        }
+        catch { }
+    }
+
+    private void TimerBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _onAirTimerRunning = !_onAirTimerRunning;
+        _onAirLastTickUtc = DateTime.UtcNow;
+        TimerBtn.Style = (Style)FindResource(_onAirTimerRunning ? "MvAccentButtonStyle" : "MvButtonStyle");
+    }
+
+    private void TimerBtn_RightClick(object sender, MouseButtonEventArgs e)
+    {
+        _onAirTimerRunning = false;
+        _onAirElapsed = TimeSpan.Zero;
+        TimerBtn.Content = "⏱ 00:00:00";
+        TimerBtn.Style = (Style)FindResource("MvButtonStyle");
+    }
+
+    private void ApplyLanguage()
+    {
+        L10n.Lang = _settings.Language;
+        BtnSavePreset.Content = L10n.T("저장", "Save");
+        BtnManagePresets.Content = L10n.T("관리", "Presets");
+        BtnMuteAll.Content = L10n.T("음소거", "Mute");
+        BtnStats.Content = L10n.T("통계", "Stats");
+        BtnClean.Content = L10n.T("클린뷰", "Clean");
+        BtnFullscreen.Content = L10n.T("⛶ 전체", "⛶ Full");
+        BtnSyncAll.Content = L10n.T("동기화", "Sync");
+        BtnNewWin.Content = L10n.T("+ 창", "+ Win");
+        BtnPin.Content = L10n.T("📌 고정", "📌 Pin");
+        BtnSettings.Content = L10n.T("⚙ 설정", "⚙ Settings");
+        ClockPanel.Visibility = _settings.ShowClock ? Visibility.Visible : Visibility.Collapsed;
+        UpdateToolbarVisuals();
     }
 
     private async void MainWindow_Closed(object? sender, EventArgs e)
     {
         _perfTimer.Stop();
+        _clockTimer.Stop();
         _hotkeyService.Dispose();
         _httpServer.Dispose();
         if (!_isSecondary && _settings.ClearWebSessionOnExit)
@@ -251,7 +337,11 @@ public partial class MainWindow : Window
 
         BtnStats.Style = _settings.ShowStatsOverlay ? active : normal;
         BtnClean.Style = _settings.CleanView ? active : normal;
+        BtnHoverLock.Style = _settings.HoverLock ? active : normal;
+        BtnHoverLock.Content = _settings.HoverLock ? L10n.T("🔒 잠금ON", "🔒 Locked") : L10n.T("🔒 잠금", "🔒 Lock");
+        BtnFullscreen.Style = _isFullscreen ? active : normal;
         BtnPin.Style = _settings.AlwaysOnTop ? active : normal;
+        ClockPanel.Visibility = _settings.ShowClock ? Visibility.Visible : Visibility.Collapsed;
         BtnTheme.Content = _settings.IsDarkTheme ? "☀️ Light" : "🌙 Dark";
 
         UpdateAudioPill();
@@ -517,6 +607,43 @@ public partial class MainWindow : Window
         ShowToast(_settings.CleanView ? "클린뷰 ON (H 키로 복귀)" : "클린뷰 OFF");
     }
 
+    private void ToggleHoverLock_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.HoverLock = !_settings.HoverLock;
+        RefreshAllSlotFlags();
+        SaveState();
+        ShowToast(_settings.HoverLock ? "🔒 마우스 오버 잠금 ON (F10으로 해제)" : "🔓 마우스 오버 잠금 OFF");
+    }
+
+    private void ToggleFullscreen_Click(object sender, RoutedEventArgs e) => ToggleFullscreen();
+
+    private void ToggleFullscreen()
+    {
+        _isFullscreen = !_isFullscreen;
+        if (_isFullscreen)
+        {
+            _prevWindowState = WindowState;
+            TopToolbar.Visibility = Visibility.Collapsed;
+            BottomStatusBar.Visibility = Visibility.Collapsed;
+            MultiviewGrid.Margin = new Thickness(0);
+            WindowState = WindowState.Normal;
+            WindowStyle = WindowStyle.None;
+            ResizeMode = ResizeMode.NoResize;
+            WindowState = WindowState.Maximized;
+        }
+        else
+        {
+            TopToolbar.Visibility = Visibility.Visible;
+            BottomStatusBar.Visibility = Visibility.Visible;
+            MultiviewGrid.Margin = new Thickness(6);
+            ResizeMode = ResizeMode.CanResize;
+            WindowStyle = WindowStyle.SingleBorderWindow;
+            WindowState = _prevWindowState;
+            ShowToast("전체화면 모드 해제");
+        }
+        UpdateToolbarVisuals();
+    }
+
     private void SyncAll_Click(object sender, RoutedEventArgs e) => SyncAll();
 
     private void TogglePin_Click(object sender, RoutedEventArgs e)
@@ -544,10 +671,11 @@ public partial class MainWindow : Window
             _settings = dlg.Settings;
             _hotkeyService.SetEnabled(_settings.EnableGlobalHotkeys);
             ConfigureHttpApi();
+            ApplyLanguage();
             RefreshAllSlotFlags();
             UpdateStatusBar();
             SaveState();
-            ShowToast("환경 설정이 적용되었습니다");
+            ShowToast(L10n.T("환경 설정이 적용되었습니다", "Settings applied"));
         }
     }
 
@@ -575,19 +703,27 @@ public partial class MainWindow : Window
             case "clean":
                 ToggleClean_Click(this, new RoutedEventArgs());
                 break;
+            case "stats":
+                ToggleStats_Click(this, new RoutedEventArgs());
+                break;
+            case "hover_lock":
+                ToggleHoverLock_Click(this, new RoutedEventArgs());
+                break;
             case "tab_maximize":
                 ToggleTabMaximize(sourceSlotIndex);
                 break;
             case "fullscreen":
-                _isFullscreen = !_isFullscreen;
-                WindowStyle = _isFullscreen ? WindowStyle.None : WindowStyle.SingleBorderWindow;
-                WindowState = _isFullscreen ? WindowState.Maximized : WindowState.Normal;
+                ToggleFullscreen();
                 break;
             case "escape":
                 if (_maximizedSlotIndex != null)
                 {
                     _maximizedSlotIndex = null;
                     RebuildGridLayout();
+                }
+                else if (_isFullscreen)
+                {
+                    ToggleFullscreen();
                 }
                 break;
         }
@@ -599,34 +735,56 @@ public partial class MainWindow : Window
         if (Keyboard.FocusedElement is TextBox || _slotControls.Any(c => c.IsEditingName))
             return;
 
-        if (e.Key == Key.Tab && Keyboard.Modifiers == ModifierKeys.None)
+        // Handle WPF Key.System so F10 never activates the system menu bar
+        var key = e.Key == Key.System ? e.SystemKey : e.Key;
+
+        if (key == Key.Tab && Keyboard.Modifiers == ModifierKeys.None)
         {
             ToggleTabMaximize(_targetedSlotIndex);
             e.Handled = true;
             return;
         }
-        if (e.Key == Key.Escape && _maximizedSlotIndex != null)
+        if (key == Key.Escape)
         {
-            _maximizedSlotIndex = null;
-            RebuildGridLayout();
+            if (_maximizedSlotIndex != null)
+            {
+                _maximizedSlotIndex = null;
+                RebuildGridLayout();
+                e.Handled = true;
+                return;
+            }
+            if (_isFullscreen)
+            {
+                ToggleFullscreen();
+                e.Handled = true;
+                return;
+            }
+        }
+        if (key == Key.F9)
+        {
+            ToggleStats_Click(this, new RoutedEventArgs());
             e.Handled = true;
             return;
         }
-        if (e.Key == Key.F11)
+        if (key == Key.F10)
         {
-            _isFullscreen = !_isFullscreen;
-            WindowStyle = _isFullscreen ? WindowStyle.None : WindowStyle.SingleBorderWindow;
-            WindowState = _isFullscreen ? WindowState.Maximized : WindowState.Normal;
+            ToggleHoverLock_Click(this, new RoutedEventArgs());
             e.Handled = true;
             return;
         }
-        if (e.Key == Key.H)
+        if (key == Key.F11)
+        {
+            ToggleFullscreen();
+            e.Handled = true;
+            return;
+        }
+        if (key == Key.H)
         {
             ToggleClean_Click(this, new RoutedEventArgs());
             e.Handled = true;
             return;
         }
-        if (e.Key == Key.M)
+        if (key == Key.M)
         {
             MuteAll();
             e.Handled = true;
@@ -634,10 +792,10 @@ public partial class MainWindow : Window
         }
 
         // Number keys 1..9 & Numpad 1..9 -> Audio Solo / Shift+Multi
-        int slotIdx = e.Key switch
+        int slotIdx = key switch
         {
-            >= Key.D1 and <= Key.D9 => (int)(e.Key - Key.D1),
-            >= Key.NumPad1 and <= Key.NumPad9 => (int)(e.Key - Key.NumPad1),
+            >= Key.D1 and <= Key.D9 => (int)(key - Key.D1),
+            >= Key.NumPad1 and <= Key.NumPad9 => (int)(key - Key.NumPad1),
             _ => -1
         };
 
