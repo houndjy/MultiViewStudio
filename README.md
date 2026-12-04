@@ -1,6 +1,10 @@
 # MultiView Studio
 
+> **AI-Generated Software Notice**: This application (architecture, source code, UI, and CI/CD workflows) was developed using AI (**Google Antigravity / Gemini**). Please review before deploying in mission-critical environments.
+
 **MultiView Studio** is a standalone broadcast & livestream multiviewer for **Windows** and **macOS**, supporting up to **3×3 (9 channels)** of mixed web streams, low-latency private broadcast feeds, and local video files in one unified grid.
+
+*(한국어 설명은 아래 [한국어 안내](#한국어-안내-korean) 섹션에 있습니다.)*
 
 ## Key Features
 
@@ -81,12 +85,38 @@ Download the latest release from [GitHub Releases](https://github.com/houndjy/Mu
   brew install mpv
   ```
 
-## Building from Source
+---
 
-```powershell
-# Windows (.NET 8 SDK)
-dotnet publish MultiViewStudio.csproj -c Release -r win-x64 -o dist
+## 한국어 안내 (Korean)
 
-# macOS (.NET 8 SDK)
-dotnet publish MultiViewStudio.Mac/MultiViewStudio.Mac.csproj -c Release -r osx-arm64 --self-contained true -p:PublishSingleFile=true -o dist_mac
-```
+> **AI 제작 안내**: 이 프로그램(설계, 소스코드, UI, 자동 빌드 파이프라인)은 **AI(Google Antigravity / Gemini)**를 이용해 제작된 프로젝트입니다.
+
+**MultiView Studio**는 **Windows**와 **macOS**에서 웹 스트리밍, 초저지연 프라이빗 중계 피드, 로컬 영상 파일을 최대 **3×3(9채널)** 한 화면에서 통합 모니터링할 수 있는 독립 실행형 방송 멀티뷰 프로그램입니다.
+
+### 주요 기능
+* **다중 소스 통합 지원**
+  * **웹 스트리밍**: YouTube, Twitch, SOOP, Kick, X(Twitter), Facebook — 외부 팝업 차단(슬롯 내 즉시 열기), 원클릭 **웹 UI 크롭(`✂`)**, 웹 플레이어 포커스 중에도 단축키 정상 동작
+  * **프라이빗 방송 프로토콜**: **OMT (Open Media Transport)** LAN 자동 탐색 및 초저지연 수신, **SRT / RTMP** 하드웨어 가속 재생
+  * **로컬 영상 파일**: 감시 폴더 드롭다운 선택 + 탐색기 드래그 앤 드롭, 재생/일시정지, 탐색 슬라이더, 반복(Loop), 배속(`0.5x`~`2.0x`)
+* **3가지 방송용 레이아웃 & Light/Dark 테마**
+  * **`2×2`** (4채널), **`3×3`** (9채널), **`2+4`** (상단 빅 2개 + 하단 스몰 4개)
+  * **Light / Dark 모드** 즉시 전환, 보조 모니터용 다중 창(`+ 창`), 항상 위 고정, 클린뷰(`H`), 통계 오버레이
+  * 슬롯 헤더에서 **이름·주소 클릭 인라인 편집**, 뒤로가기(`◀`), 슬롯 절전(`⏸`), 드래그 앤 드롭 슬롯 스왑, 프리셋 관리(추가/복제/삭제/JSON 내보내기·불러오기)
+* **오디오 제어 & 외부 연동**
+  * 숫자키 `1`~`9`(넘패드 포함) 오디오 솔로, 같은 키 재입력 시 전체 음소거, `Shift + 1~9` 멀티 청취, `Tab` 타겟 슬롯 전체 확대/복귀
+  * 전역 단축키(`Alt + 1~9`, `Alt + 0`), 슬롯별 볼륨 보정(`0`~`200%`), 출력 장치 선택, 실시간 스테레오 VU 미터
+  * Stream Deck / Companion 연동용 로컬 **HTTP 제어 API** (선택적 API 키 인증 지원)
+
+### 개인정보 및 보안
+* 본 프로그램은 사용자의 계정 아이디·비밀번호를 읽거나 수집·전송하지 않으며, 로그인은 내장 브라우저 엔진이 자체 처리합니다.
+* 비밀번호 자동저장·자동완성·개발자 도구는 기본 비활성화되어 있으며, 로그인 세션은 포터블 프리셋 폴더와 격리되어 보관됩니다.
+* 설정 창에서 **시크릿(InPrivate) 모드**, **종료 시 자동 로그아웃**, **원클릭 전체 로그인·쿠키 삭제**를 사용할 수 있습니다.
+* 공용 방송실 PC에서는 모니터링 전용 계정을 사용하시고, 반드시 공식 [GitHub Releases](https://github.com/houndjy/MultiViewStudio/releases)의 파일(`SHA256SUMS.txt` 검증 가능)을 이용해 주세요.
+
+### 다운로드 및 실행 방법
+* **Windows**: `MultiViewStudio.exe` 단일 파일 다운로드 후 바로 실행 (별도 설치 불필요, 최초 1회 실행 시 내장 런타임 자동 준비)
+* **macOS**: 본인 Mac 기종에 맞는 `.zip`(Apple Silicon / Intel) 압축 해제 후, 최초 1회 터미널에서 아래 명령어 실행:
+  ```bash
+  xattr -cr MultiViewStudio.app
+  ```
+  *(SRT/RTMP 재생 시 `brew install mpv` 추가 설치 권장)*
