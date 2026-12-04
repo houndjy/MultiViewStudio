@@ -61,7 +61,7 @@ jobs:
           path: out_win/MultiViewStudio.exe
 
   build-macos:
-    runs-on: macos-14
+    runs-on: macos-latest
     strategy:
       matrix:
         include:
