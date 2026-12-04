@@ -34,13 +34,23 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
     private double _lastLocalPos;
     private bool _eofHandled;
 
+    private const int MaxReconnectAttempts = 10;
+
     private readonly DispatcherTimer _pollTimer;
     private long _lastFrameCount;
     private DateTime _lastFrameChangeUtc = DateTime.UtcNow;
     private DateTime _lastReconnectAttemptUtc = DateTime.MinValue;
     private int _reconnectAttempts;
+    private bool _reconnectExhausted;
+    private bool _wasConnected;
+    private DateTime _disconnectStartUtc = DateTime.MinValue;
+    private DateTime _disconnectStartLocal;
+    private bool _disconnectLogged;
     private DateTime _silenceStartUtc = DateTime.MinValue;
+    private DateTime _silenceStartLocal;
+    private bool _silenceLogged;
     private DateTime _blackStartUtc = DateTime.MinValue;
+    private DateTime _blackStartLocal;
     private bool _blackLogged;
     private DateTime _lastHwndBlackCheckUtc = DateTime.MinValue;
     private bool _lastHwndBlackResult;
@@ -73,6 +83,11 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
 
     public void Bind(int slotIndex, SlotConfig config, AppSettings settings, bool isAudioActive, bool isMaximized)
     {
+        CloseAllActiveEvents();
+        _reconnectAttempts = 0;
+        _reconnectExhausted = false;
+        _wasConnected = false;
+
         SlotIndex = slotIndex;
         _config = config;
         _settings = settings;
@@ -103,8 +118,8 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
             NameBox.Text = _config.Name;
 
         if (!UrlBox.IsKeyboardFocusWithin)
-            UrlBox.Text = string.IsNullOrWhiteSpace(_config.Url) ? "(소스 미지정)" : _config.Url;
-        UrlBox.ToolTip = string.IsNullOrWhiteSpace(_config.Url) ? "클릭하여 주소 입력" : _config.Url;
+            UrlBox.Text = string.IsNullOrWhiteSpace(_config.Url) ? "(소스 미지정)" : Services.SecretProtector.SanitizeUrlForLogs(_config.Url);
+        UrlBox.ToolTip = string.IsNullOrWhiteSpace(_config.Url) ? "클릭하여 주소 입력" : Services.SecretProtector.SanitizeUrlForLogs(_config.Url);
 
         PlatformText.Text = _config.PlatformLabel;
         try
@@ -237,6 +252,10 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
 
         if (_isSleeping)
         {
+            CloseAllActiveEvents();
+            _reconnectAttempts = 0;
+            _reconnectExhausted = false;
+            _wasConnected = false;
             _omtEngine?.Stop();
             _ndiEngine?.Stop();
             OmtImage.Visibility = Visibility.Collapsed;
@@ -257,6 +276,13 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
 
         if (_config.Kind == SourceKind.Empty || string.IsNullOrWhiteSpace(_config.Url))
         {
+            CloseAllActiveEvents();
+            _reconnectAttempts = 0;
+            _reconnectExhausted = false;
+            _wasConnected = false;
+            _omtEngine?.Stop();
+            _ndiEngine?.Stop();
+            _mpvHost?.Stop();
             PlaceholderPanel.Visibility = Visibility.Visible;
             PlaceholderTitle.Text = _config.Kind == SourceKind.Empty
                 ? Services.L10n.T("소스를 설정하세요", "Configure Source")
@@ -271,12 +297,13 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         PlaceholderPanel.Visibility = Visibility.Collapsed;
         _lastFrameCount = 0;
         _lastFrameChangeUtc = DateTime.UtcNow;
-        _blackStartUtc = DateTime.MinValue;
-        _blackLogged = false;
-        _silenceStartUtc = DateTime.MinValue;
+        CloseActiveBlackEvent();
+        CloseActiveSilenceEvent();
         _eofHandled = false;
         _abLoopA = null;
         _abLoopB = null;
+
+        bool blackEnabled = IsBlackDetectionActiveForSlot();
 
         switch (_config.Kind)
         {
@@ -289,6 +316,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
             case SourceKind.Omt:
                 OmtImage.Visibility = Visibility.Visible;
                 _omtEngine ??= new OmtVideoEngine(OmtImage);
+                _omtEngine.BlackDetectionEnabled = blackEnabled;
                 _omtEngine.SetAudioState(_isAudioActive, _config.VolumeGain, _settings.AudioOutputDeviceId);
                 _omtEngine.Start(_config.Url, _config.OmtPreviewQuality || _settings.PreferOmtPreviewStream, _settings.AudioOutputDeviceId);
                 SetStatusPill("OMT", "#0891B2", "OMT connecting...");
@@ -297,6 +325,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
             case SourceKind.Ndi:
                 OmtImage.Visibility = Visibility.Visible;
                 _ndiEngine ??= new NdiVideoEngine(OmtImage);
+                _ndiEngine.BlackDetectionEnabled = blackEnabled;
                 _ndiEngine.SetAudioState(_isAudioActive, _config.VolumeGain, _settings.AudioOutputDeviceId);
                 _ndiEngine.Start(_config.Url, _config.NdiLowBandwidth || _settings.PreferNdiLowBandwidth, _settings.AudioOutputDeviceId);
                 SetStatusPill("NDI", "#0EA5E9", "NDI connecting...");
@@ -309,7 +338,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
                 if (_mpvHost == null)
                 {
                     _mpvHost = new MpvHostControl();
-                    _mpvHost.VideoDoubleClicked += () => Dispatcher.Invoke(() => MaximizeToggleRequested?.Invoke(SlotIndex));
+                    _mpvHost.VideoDoubleClicked += () => Dispatcher.Invoke(() => { if (!_settings.HoverLock) MaximizeToggleRequested?.Invoke(SlotIndex); });
                     _mpvHost.VideoInteracted += () => Dispatcher.Invoke(() => { if (!_settings.HoverLock) SlotTargeted?.Invoke(SlotIndex); });
                     MpvContainer.Content = _mpvHost;
                 }
@@ -442,6 +471,8 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
     public async void SyncToLiveOrReload()
     {
         _reconnectAttempts = 0;
+        _reconnectExhausted = false;
+        _lastReconnectAttemptUtc = DateTime.MinValue;
         if (_config.Kind == SourceKind.Web && _webInitialized)
         {
             await WebView2SharedEnvironment.SyncLiveAsync(WebPlayer);
@@ -459,19 +490,31 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         StatsText.Text = stats;
     }
 
+    private bool IsBlackDetectionActiveForSlot() =>
+        _settings.EnableBlackAlert &&
+        _config.EnableBlackAlert &&
+        !_isSleeping &&
+        _config.Kind is not (SourceKind.Empty or SourceKind.Web) &&
+        !string.IsNullOrWhiteSpace(_config.Url);
+
     private void PollTimer_Tick(object? sender, EventArgs e)
     {
         if (_disposed || _isSleeping || _config.Kind == SourceKind.Empty || string.IsNullOrWhiteSpace(_config.Url))
         {
             SetVuBars(0, 0);
-            CloseActiveBlackEvent();
+            CloseAllActiveEvents();
             return;
         }
+
+        bool blackEnabled = IsBlackDetectionActiveForSlot();
+        if (_omtEngine != null) _omtEngine.BlackDetectionEnabled = blackEnabled;
+        if (_ndiEngine != null) _ndiEngine.BlackDetectionEnabled = blackEnabled;
 
         double vuHeight = Math.Max(20, VuMeterPanel.ActualHeight - 10);
         bool alertTriggered = false;
         bool isSilentNow = false;
         bool isBlackNow = false;
+        bool isStreamDisconnected = false;
 
         if (_config.Kind == SourceKind.Omt && _omtEngine != null)
         {
@@ -481,7 +524,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
 
             if (_omtEngine.IsConnected)
             {
-                _reconnectAttempts = 0;
+                HandleStreamReconnected();
                 SetStatusPill("⚡ OMT", "#0891B2", _omtEngine.StatsText);
                 if (_omtEngine.ReceivedVideoFrames != _lastFrameCount)
                 {
@@ -494,14 +537,19 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
                     SetStatusPill("⚠ FREEZE", "#DC2626", Services.L10n.T("OMT 프레임 정지 감지", "OMT Freeze Detected"));
                 }
 
-                isBlackNow = _omtEngine.IsCurrentFrameBlack;
-                double peakDb = Math.Max(_omtEngine.PeakLeftDb, _omtEngine.PeakRightDb);
-                isSilentNow = _settings.SilenceAlertThresholdDb < 0 && peakDb <= _settings.SilenceAlertThresholdDb;
+                isBlackNow = blackEnabled && _omtEngine.IsCurrentFrameBlack;
+                // Silence alert only when slot is unmuted (active audio)
+                if (_isAudioActive)
+                {
+                    double peakDb = Math.Max(_omtEngine.PeakLeftDb, _omtEngine.PeakRightDb);
+                    isSilentNow = _settings.SilenceAlertThresholdDb < 0 && peakDb <= _settings.SilenceAlertThresholdDb;
+                }
             }
             else
             {
                 alertTriggered = true;
-                SetStatusPill($"⚠ RECONNECT #{_reconnectAttempts}", "#DC2626", _omtEngine.StatsText);
+                isStreamDisconnected = true;
+                SetStatusPill(FormatReconnectPill(), "#DC2626", _omtEngine.StatsText);
                 TryAutoReconnect();
             }
         }
@@ -513,7 +561,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
 
             if (_ndiEngine.IsConnected)
             {
-                _reconnectAttempts = 0;
+                HandleStreamReconnected();
                 SetStatusPill("⚡ NDI", "#0EA5E9", _ndiEngine.StatsText);
                 if (_ndiEngine.ReceivedVideoFrames != _lastFrameCount)
                 {
@@ -526,14 +574,18 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
                     SetStatusPill("⚠ FREEZE", "#DC2626", Services.L10n.T("NDI 프레임 정지 감지", "NDI Freeze Detected"));
                 }
 
-                isBlackNow = _ndiEngine.IsCurrentFrameBlack;
-                double peakDb = Math.Max(_ndiEngine.PeakLeftDb, _ndiEngine.PeakRightDb);
-                isSilentNow = _settings.SilenceAlertThresholdDb < 0 && peakDb <= _settings.SilenceAlertThresholdDb;
+                isBlackNow = blackEnabled && _ndiEngine.IsCurrentFrameBlack;
+                if (_isAudioActive)
+                {
+                    double peakDb = Math.Max(_ndiEngine.PeakLeftDb, _ndiEngine.PeakRightDb);
+                    isSilentNow = _settings.SilenceAlertThresholdDb < 0 && peakDb <= _settings.SilenceAlertThresholdDb;
+                }
             }
             else
             {
                 alertTriggered = true;
-                SetStatusPill($"⚠ RECONNECT #{_reconnectAttempts}", "#DC2626", _ndiEngine.StatsText);
+                isStreamDisconnected = true;
+                SetStatusPill(FormatReconnectPill(), "#DC2626", _ndiEngine.StatsText);
                 TryAutoReconnect();
             }
         }
@@ -552,7 +604,6 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
                 LocalTimeText.Text = $"{FormatSeconds(pos)} / {FormatSeconds(dur)}";
                 SetStatusPill(paused ? "⏸ PAUSE" : "▶ PLAY", "#DB2777", stats);
 
-                // Auto-Next on EOF when Loop is off
                 if (eof && _config.LocalAutoNext && !_config.LocalLoop && !_eofHandled)
                 {
                     _eofHandled = true;
@@ -574,22 +625,25 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
                         double simLvl = 0.28 + _rng.NextDouble() * 0.38;
                         SetVuBars(simLvl * vuHeight, Math.Clamp(simLvl + (_rng.NextDouble() * 0.1 - 0.05), 0, 1) * vuHeight);
                     }
-                    isBlackNow = SampleHwndBlackThrottled(_mpvHost.VideoHwnd);
+                    isBlackNow = blackEnabled && SampleHwndBlackThrottled(_mpvHost.VideoHwnd);
                 }
                 else SetVuBars(0, 0);
             }
             else
             {
-                if (idle)
+                bool srtErr = _config.Kind == SourceKind.Srt && !string.IsNullOrWhiteSpace(_mpvHost.SrtLastError) && !_mpvHost.IsSrtBridgeConnected;
+                if (idle || srtErr)
                 {
                     alertTriggered = true;
-                    SetStatusPill($"⚠ RECONNECT #{_reconnectAttempts}", "#DC2626", stats);
+                    isStreamDisconnected = true;
+                    string errStats = srtErr ? _mpvHost.SrtLastError : stats;
+                    SetStatusPill(FormatReconnectPill(), "#DC2626", errStats);
                     SetVuBars(0, 0);
                     TryAutoReconnect();
                 }
                 else
                 {
-                    _reconnectAttempts = 0;
+                    HandleStreamReconnected();
                     SetStatusPill("● LIVE", "#10B981", stats);
                     var (al, ar) = Services.ProcessAudioMeterService.GetAppPeak(_settings.AudioOutputDeviceId);
                     if (_isAudioActive)
@@ -604,7 +658,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
                         double simLvl = 0.25 + _rng.NextDouble() * 0.42;
                         SetVuBars(simLvl * vuHeight, Math.Clamp(simLvl + (_rng.NextDouble() * 0.1 - 0.05), 0, 1) * vuHeight);
                     }
-                    isBlackNow = SampleHwndBlackThrottled(_mpvHost.VideoHwnd);
+                    isBlackNow = blackEnabled && SampleHwndBlackThrottled(_mpvHost.VideoHwnd);
                     if (frames != _lastFrameCount)
                     {
                         _lastFrameCount = frames;
@@ -640,17 +694,35 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
             }
             else
             {
-                isSilentNow = _settings.SilenceAlertThresholdDb < 0;
+                // Muted web slots must NOT trigger false silence alerts
+                isSilentNow = _isAudioActive && _settings.SilenceAlertThresholdDb < 0;
                 SetVuBars(2, 2);
             }
             SetStatusPill("● LIVE", "#DC2626", $"{_config.PlatformLabel} | WebView2" + (_config.WebCropEnabled ? " | Crop ON" : ""));
         }
 
-        // Full-black detection + real-time wall-clock black event logging
-        if (_settings.EnableBlackAlert && isBlackNow)
+        // Disconnect event logging (only after stream had connected at least once)
+        if (isStreamDisconnected)
         {
-            if (_blackStartUtc == DateTime.MinValue) _blackStartUtc = DateTime.UtcNow;
-            if ((DateTime.UtcNow - _blackStartUtc).TotalSeconds >= _settings.BlackAlertDurationSec)
+            if (_wasConnected && !_disconnectLogged)
+            {
+                _disconnectLogged = true;
+                _disconnectStartUtc = DateTime.UtcNow;
+                _disconnectStartLocal = DateTime.Now;
+                Services.BlackEventLogger.LogEventStart("DISCONNECT", SlotIndex + 1, _config.Name, _config.Url);
+            }
+        }
+
+        // Full-black detection (configurable 1..30s threshold, default 3s; skipped for Web/Sleep/Empty/Disabled slots)
+        double blackThresholdSec = Math.Clamp(_settings.BlackAlertDurationSec, 1.0, 30.0);
+        if (blackEnabled && isBlackNow)
+        {
+            if (_blackStartUtc == DateTime.MinValue)
+            {
+                _blackStartUtc = DateTime.UtcNow;
+                _blackStartLocal = DateTime.Now;
+            }
+            if ((DateTime.UtcNow - _blackStartUtc).TotalSeconds >= blackThresholdSec)
             {
                 alertTriggered = true;
                 SetStatusPill("⚠ BLACK", "#DC2626", Services.L10n.T("블랙 화면 감지 (로그 기록됨)", "Black Screen Detected (Logged)"));
@@ -666,17 +738,28 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
             CloseActiveBlackEvent();
         }
 
-        // Silence detection: border-only red highlight when <= -60dB persists for 1s (configurable)
+        // Silence detection: border-only red highlight when <= threshold persists (never on muted/sleeping slots)
         bool silenceBorderAlert = false;
-        if (isSilentNow)
+        if (_isAudioActive && !_isSleeping && isSilentNow)
         {
-            if (_silenceStartUtc == DateTime.MinValue) _silenceStartUtc = DateTime.UtcNow;
+            if (_silenceStartUtc == DateTime.MinValue)
+            {
+                _silenceStartUtc = DateTime.UtcNow;
+                _silenceStartLocal = DateTime.Now;
+            }
             if ((DateTime.UtcNow - _silenceStartUtc).TotalSeconds >= Math.Max(0.5, _settings.SilenceAlertDurationSec))
+            {
                 silenceBorderAlert = true;
+                if (!_silenceLogged)
+                {
+                    _silenceLogged = true;
+                    Services.BlackEventLogger.LogEventStart("SILENCE", SlotIndex + 1, _config.Name, _config.Url, $"{_settings.SilenceAlertThresholdDb}dB");
+                }
+            }
         }
         else
         {
-            _silenceStartUtc = DateTime.MinValue;
+            CloseActiveSilenceEvent();
         }
 
         if (alertTriggered || silenceBorderAlert)
@@ -695,7 +778,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
 
     private bool SampleHwndBlackThrottled(IntPtr hwnd)
     {
-        if (!_settings.EnableBlackAlert || hwnd == IntPtr.Zero) return false;
+        if (!IsBlackDetectionActiveForSlot() || hwnd == IntPtr.Zero) return false;
         if ((DateTime.UtcNow - _lastHwndBlackCheckUtc).TotalMilliseconds < 950)
             return _lastHwndBlackResult;
         _lastHwndBlackCheckUtc = DateTime.UtcNow;
@@ -703,21 +786,80 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         return _lastHwndBlackResult;
     }
 
+    private void HandleStreamReconnected()
+    {
+        if (_disconnectLogged && _disconnectStartUtc != DateTime.MinValue)
+        {
+            double outageSec = (DateTime.UtcNow - _disconnectStartUtc).TotalSeconds;
+            Services.BlackEventLogger.LogReconnect(SlotIndex + 1, _config.Name, outageSec, _reconnectAttempts, _config.Url);
+        }
+        _disconnectLogged = false;
+        _disconnectStartUtc = DateTime.MinValue;
+        _wasConnected = true;
+        _reconnectAttempts = 0;
+        _reconnectExhausted = false;
+    }
+
     private void CloseActiveBlackEvent()
     {
         if (_blackLogged && _blackStartUtc != DateTime.MinValue)
         {
             double dur = (DateTime.UtcNow - _blackStartUtc).TotalSeconds;
-            Services.BlackEventLogger.LogBlackEnd(SlotIndex + 1, _config.Name, dur, _config.Url);
+            Services.BlackEventLogger.LogBlackEnd(SlotIndex + 1, _config.Name, dur, _config.Url, _blackStartLocal);
         }
         _blackLogged = false;
         _blackStartUtc = DateTime.MinValue;
     }
 
+    private void CloseActiveSilenceEvent()
+    {
+        if (_silenceLogged && _silenceStartUtc != DateTime.MinValue)
+        {
+            double dur = (DateTime.UtcNow - _silenceStartUtc).TotalSeconds;
+            Services.BlackEventLogger.LogEventEnd("SILENCE", SlotIndex + 1, _config.Name, dur, _config.Url, _silenceStartLocal);
+        }
+        _silenceLogged = false;
+        _silenceStartUtc = DateTime.MinValue;
+    }
+
+    private void CloseAllActiveEvents()
+    {
+        CloseActiveBlackEvent();
+        CloseActiveSilenceEvent();
+        if (_disconnectLogged && _disconnectStartUtc != DateTime.MinValue)
+        {
+            double dur = (DateTime.UtcNow - _disconnectStartUtc).TotalSeconds;
+            Services.BlackEventLogger.LogEventEnd("DISCONNECT", SlotIndex + 1, _config.Name, dur, _config.Url, _disconnectStartLocal);
+        }
+        _disconnectLogged = false;
+        _disconnectStartUtc = DateTime.MinValue;
+    }
+
+    private string FormatReconnectPill() =>
+        _reconnectExhausted
+            ? Services.L10n.T("⚠ 재연결 실패", "⚠ Reconnect Failed")
+            : $"⚠ RECONNECT #{_reconnectAttempts}/{MaxReconnectAttempts}";
+
     private void TryAutoReconnect()
     {
-        if (_settings.AutoReconnectSeconds <= 0) return;
-        if ((DateTime.UtcNow - _lastReconnectAttemptUtc).TotalSeconds < _settings.AutoReconnectSeconds) return;
+        if (_isSleeping || _config.Kind is SourceKind.Empty or SourceKind.Web or SourceKind.Local || string.IsNullOrWhiteSpace(_config.Url))
+            return;
+        if (_settings.AutoReconnectSeconds <= 0 || _reconnectExhausted)
+            return;
+
+        if (_reconnectAttempts >= MaxReconnectAttempts)
+        {
+            _reconnectExhausted = true;
+            SetStatusPill(FormatReconnectPill(), "#DC2626", Services.L10n.T("재연결 한도 초과 — ↻ 버튼으로 수동 재시도", "Reconnect limit reached — click ↻"));
+            return;
+        }
+
+        // Progressive backoff: attempts 1-3 = base, 4-6 = 2x, 7-9 = 4x (capped at 60s)
+        int mult = _reconnectAttempts < 3 ? 1 : (_reconnectAttempts < 6 ? 2 : 4);
+        double waitSec = Math.Min(60, Math.Max(1, _settings.AutoReconnectSeconds) * mult);
+        if ((DateTime.UtcNow - _lastReconnectAttemptUtc).TotalSeconds < waitSec)
+            return;
+
         _lastReconnectAttemptUtc = DateTime.UtcNow;
         _reconnectAttempts++;
         LoadActiveSource();
@@ -767,10 +909,15 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
     private void SyncBtn_Click(object sender, RoutedEventArgs e) => SyncToLiveOrReload();
     private void ConfigBtn_Click(object sender, RoutedEventArgs e) => SourceConfigRequested?.Invoke(SlotIndex);
     private void MaxBtn_Click(object sender, RoutedEventArgs e) => MaximizeToggleRequested?.Invoke(SlotIndex);
-    private void Placeholder_MouseLeftButtonUp(object sender, MouseButtonEventArgs e) => SourceConfigRequested?.Invoke(SlotIndex);
+    private void Placeholder_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_settings.HoverLock) { e.Handled = true; return; }
+        SourceConfigRequested?.Invoke(SlotIndex);
+    }
 
     private void Viewport_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
+        if (_settings.HoverLock) { e.Handled = true; return; }
         if (e.ClickCount == 2)
             MaximizeToggleRequested?.Invoke(SlotIndex);
     }
@@ -1063,7 +1210,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        CloseActiveBlackEvent();
+        CloseAllActiveEvents();
         _pollTimer.Stop();
         _omtEngine?.Dispose();
         _ndiEngine?.Dispose();

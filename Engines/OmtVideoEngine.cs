@@ -32,6 +32,7 @@ public sealed class OmtVideoEngine : IDisposable
     public double PeakRightDb { get; private set; } = -60;
     public bool IsConnected { get; private set; }
     public bool IsCurrentFrameBlack { get; private set; }
+    public volatile bool BlackDetectionEnabled;
     public long ReceivedVideoFrames { get; private set; }
     public string StatsText { get; private set; } = "OMT 연결 대기";
 
@@ -145,7 +146,10 @@ public sealed class OmtVideoEngine : IDisposable
         int copyBytes = Math.Min(frame.DataLength, srcStride * h);
         if (copyBytes <= 0) return;
 
-        IsCurrentFrameBlack = BlackEventLogger.IsBgraFrameBlack((byte*)frame.Data, w, h, srcStride, copyBytes);
+        if (BlackDetectionEnabled)
+            IsCurrentFrameBlack = BlackEventLogger.IsBgraFrameBlack((byte*)frame.Data, w, h, srcStride, copyBytes);
+        else
+            IsCurrentFrameBlack = false;
 
         // Copy frame buffer off the receive thread before handing to UI thread
         var managedCopy = new byte[copyBytes];

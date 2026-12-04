@@ -1,12 +1,15 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace MultiViewStudio.Services;
 
 /// <summary>
-/// Zero-dependency Windows DPAPI (CurrentUser) protector for sensitive fields such as SRT Passphrase.
+/// Zero-dependency Windows DPAPI (CurrentUser) protector for sensitive fields such as SRT Passphrase,
+/// with immediate memory zeroing of transient plaintext buffers and URL log sanitization.
 /// </summary>
-public static class SecretProtector
+public static partial class SecretProtector
 {
     private const string Prefix = "dpapi:";
     private const int CRYPTPROTECT_UI_FORBIDDEN = 0x1;
@@ -41,10 +44,25 @@ public static class SecretProtector
     [DllImport("kernel32.dll")]
     private static extern IntPtr LocalFree(IntPtr hMem);
 
+    [GeneratedRegex(@"([?&](?:passphrase|streamid|pwd|password|token|secret)=)([^&\s]+)", RegexOptions.IgnoreCase)]
+    private static partial Regex SensitiveQueryRegex();
+
+    public static bool IsProtected(string? value) =>
+        !string.IsNullOrEmpty(value) && value.StartsWith(Prefix, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Masks sensitive query parameters (passphrase, streamid, token, etc.) before writing to logs, UI overlays, or exceptions.
+    /// </summary>
+    public static string SanitizeUrlForLogs(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return string.Empty;
+        return SensitiveQueryRegex().Replace(url, "$1***");
+    }
+
     public static string Protect(string? plain)
     {
         if (string.IsNullOrEmpty(plain)) return string.Empty;
-        if (plain.StartsWith(Prefix, StringComparison.Ordinal)) return plain;
+        if (IsProtected(plain)) return plain;
 
         var inBytes = Encoding.UTF8.GetBytes(plain);
         var inBlob = new DATA_BLOB { cbData = inBytes.Length, pbData = Marshal.AllocHGlobal(inBytes.Length) };
@@ -63,41 +81,81 @@ public static class SecretProtector
         catch { }
         finally
         {
-            if (inBlob.pbData != IntPtr.Zero) Marshal.FreeHGlobal(inBlob.pbData);
+            CryptographicOperations.ZeroMemory(inBytes);
+            ZeroAndFreeHGlobal(inBlob.pbData, inBlob.cbData);
             if (outBlob.pbData != IntPtr.Zero) LocalFree(outBlob.pbData);
         }
 
         return plain;
     }
 
-    public static string Unprotect(string? value)
+    /// <summary>
+    /// Unprotects a DPAPI-protected value directly into a transient UTF-8 byte array.
+    /// Caller MUST call CryptographicOperations.ZeroMemory on the returned array as soon as possible.
+    /// </summary>
+    public static byte[] UnprotectToUtf8Bytes(string? value)
     {
-        if (string.IsNullOrEmpty(value)) return string.Empty;
-        if (!value.StartsWith(Prefix, StringComparison.Ordinal)) return value;
+        if (string.IsNullOrEmpty(value)) return Array.Empty<byte>();
+        if (!IsProtected(value)) return Encoding.UTF8.GetBytes(value);
+
+        byte[]? inBytes = null;
+        var inBlob = default(DATA_BLOB);
+        var outBlob = default(DATA_BLOB);
 
         try
         {
-            var inBytes = Convert.FromBase64String(value[Prefix.Length..]);
-            var inBlob = new DATA_BLOB { cbData = inBytes.Length, pbData = Marshal.AllocHGlobal(inBytes.Length) };
+            inBytes = Convert.FromBase64String(value[Prefix.Length..]);
+            inBlob = new DATA_BLOB { cbData = inBytes.Length, pbData = Marshal.AllocHGlobal(inBytes.Length) };
             Marshal.Copy(inBytes, 0, inBlob.pbData, inBytes.Length);
-            var outBlob = default(DATA_BLOB);
-            try
+
+            if (CryptUnprotectData(ref inBlob, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, CRYPTPROTECT_UI_FORBIDDEN, out outBlob))
             {
-                if (CryptUnprotectData(ref inBlob, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, CRYPTPROTECT_UI_FORBIDDEN, out outBlob))
-                {
-                    var outBytes = new byte[outBlob.cbData];
-                    Marshal.Copy(outBlob.pbData, outBytes, 0, outBlob.cbData);
-                    return Encoding.UTF8.GetString(outBytes);
-                }
-            }
-            finally
-            {
-                if (inBlob.pbData != IntPtr.Zero) Marshal.FreeHGlobal(inBlob.pbData);
-                if (outBlob.pbData != IntPtr.Zero) LocalFree(outBlob.pbData);
+                var outBytes = new byte[outBlob.cbData];
+                Marshal.Copy(outBlob.pbData, outBytes, 0, outBlob.cbData);
+                return outBytes;
             }
         }
         catch { }
+        finally
+        {
+            if (inBytes != null) CryptographicOperations.ZeroMemory(inBytes);
+            ZeroAndFreeHGlobal(inBlob.pbData, inBlob.cbData);
+            ZeroAndLocalFree(outBlob.pbData, outBlob.cbData);
+        }
 
-        return string.Empty;
+        return Array.Empty<byte>();
+    }
+
+    public static string Unprotect(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return string.Empty;
+        if (!IsProtected(value)) return value;
+
+        var bytes = UnprotectToUtf8Bytes(value);
+        if (bytes.Length == 0) return string.Empty;
+        try
+        {
+            return Encoding.UTF8.GetString(bytes);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+        }
+    }
+
+    private static unsafe void ZeroAndFreeHGlobal(IntPtr ptr, int length)
+    {
+        if (ptr == IntPtr.Zero) return;
+        if (length > 0)
+            CryptographicOperations.ZeroMemory(new Span<byte>((void*)ptr, length));
+        Marshal.FreeHGlobal(ptr);
+    }
+
+    private static unsafe void ZeroAndLocalFree(IntPtr ptr, int length)
+    {
+        if (ptr == IntPtr.Zero) return;
+        if (length > 0)
+            CryptographicOperations.ZeroMemory(new Span<byte>((void*)ptr, length));
+        LocalFree(ptr);
     }
 }

@@ -33,7 +33,7 @@ public class AppSettings
     public int SilenceAlertDurationSec { get; set; } = 1;
     public bool EnableFreezeAlert { get; set; } = true;
     public bool EnableBlackAlert { get; set; } = true;
-    public double BlackAlertDurationSec { get; set; } = 1.5;
+    public double BlackAlertDurationSec { get; set; } = 3.0;
     public bool ShowVuMeters { get; set; } = true;
 
     // External Control API (Stream Deck / Companion) - disabled by default for security

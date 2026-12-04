@@ -64,7 +64,8 @@
           <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="12">
             <StackPanel>
               <CheckBox x:Name="WebCropCheck" Content="웹 UI 크롭(Crop) 모드 적용 (채팅·상단바 숨기고 영상만 꽉 채우기)" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8" />
-              <CheckBox x:Name="WebSessionCheck" Content="공용 WebView2 로그인 세션 유지 (X, Facebook, YouTube, SOOP)" IsChecked="True" Foreground="{DynamicResource TextPrimaryBrush}" />
+              <CheckBox x:Name="WebSessionCheck" Content="공용 WebView2 로그인 세션 유지 (X, Facebook, YouTube, SOOP)" IsChecked="True" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8" />
+              <TextBlock x:Name="WebBlackExcludedNote" Text="ℹ 웹(WebView2) 슬롯은 전체 블랙 감지 대상에서 제외됩니다." FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
             </StackPanel>
           </Border>
         </StackPanel>
@@ -164,7 +165,11 @@
     <!-- Footer Buttons -->
     <Border Grid.Row="3" Background="{DynamicResource TopbarBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="0,1,0,0" Padding="16,10">
       <DockPanel>
-        <Button DockPanel.Dock="Left" Content="슬롯 비우기" Style="{StaticResource MvButtonStyle}" Foreground="{DynamicResource DangerBrush}" Click="ClearSlot_Click" />
+        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+          <Button Content="슬롯 비우기" Style="{StaticResource MvButtonStyle}" Foreground="{DynamicResource DangerBrush}" Click="ClearSlot_Click" Margin="0,0,12,0" />
+          <CheckBox x:Name="SlotBlackAlertCheck" Content="이 슬롯 블랙 감지 사용" IsChecked="True" VerticalAlignment="Center" Foreground="{DynamicResource TextPrimaryBrush}"
+                    ToolTip="네트워크(NDI/OMT/SRT/RTMP) 및 로컬 영상 슬롯의 전체 블랙 감지를 슬롯별로 켜거나 끕니다. (웹 슬롯 제외)" />
+        </StackPanel>
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
           <Button Content="취소" Style="{StaticResource MvButtonStyle}" Margin="0,0,8,0" Click="Cancel_Click" />
           <Button Content="적용" Style="{StaticResource MvAccentButtonStyle}" Width="88" Click="Apply_Click" />

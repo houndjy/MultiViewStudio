@@ -204,7 +204,7 @@ public partial class MainWindow : Window
             preset = _currentPreset.Name,
             layout = _layout.ToString(),
             activeAudioChannels = _activeAudioSlots.OrderBy(i => i).Select(i => i + 1).ToArray(),
-            slots = _currentPreset.Slots.Select(s => new { ch = s.Index + 1, s.Name, kind = s.Kind.ToString(), s.Url }).ToArray()
+            slots = _currentPreset.Slots.Select(s => new { ch = s.Index + 1, s.Name, kind = s.Kind.ToString(), url = SecretProtector.SanitizeUrlForLogs(s.Url) }).ToArray()
         });
         _httpServer.OnSelectAudio = (idx, multi) => Dispatcher.Invoke(() => OnSlotAudioToggle(idx, multi));
         _httpServer.OnMuteAll = () => Dispatcher.Invoke(MuteAll);
@@ -340,7 +340,7 @@ public partial class MainWindow : Window
         BtnStats.Style = _settings.ShowStatsOverlay ? active : normal;
         BtnClean.Style = _settings.CleanView ? active : normal;
         BtnHoverLock.Style = _settings.HoverLock ? active : normal;
-        BtnHoverLock.Content = _settings.HoverLock ? L10n.T("🔒 잠금ON", "🔒 Locked") : L10n.T("🔒 잠금", "🔒 Lock");
+        BtnHoverLock.Content = _settings.HoverLock ? L10n.T("🔒 잠금 ON", "🔒 Lock ON") : L10n.T("🔓 잠금 OFF", "🔓 Lock OFF");
         BtnFullscreen.Style = _isFullscreen ? active : normal;
         BtnPin.Style = _settings.AlwaysOnTop ? active : normal;
         ClockPanel.Visibility = _settings.ShowClock ? Visibility.Visible : Visibility.Collapsed;

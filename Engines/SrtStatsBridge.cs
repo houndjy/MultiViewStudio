@@ -1,18 +1,176 @@
-using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
-using System.Text.Json;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using MultiViewStudio.Models;
+using MultiViewStudio.Services;
 
 namespace MultiViewStudio.Engines;
 
 /// <summary>
-/// Relays an SRT stream to a local loopback UDP port using official Haivision srt-live-transmit.exe
-/// while parsing exact 1Hz JSON telemetry: RTT (ms), retransmission rate (%), packet loss, and bitrate.
+/// Zero-external-process Haivision libsrt 1.5.7 in-process bridge.
+/// Sets SRTO_PASSPHRASE and SRTO_STREAMID directly on the native SRT socket (never exposed on any command line),
+/// relays received SRT payloads to a dynamically allocated local loopback UDP port for libmpv,
+/// and reads exact 1Hz telemetry (RTT ms, retransmission %, packet loss, bitrate) via srt_bstats().
+/// Because no child process is spawned, crash/kill cannot leave orphan processes.
 /// </summary>
 public sealed class SrtStatsBridge : IDisposable
 {
-    private Process? _proc;
+    private const int SRT_INVALID_SOCK = -1;
+    private const int SRT_ERROR = -1;
+
+    // Exact enum values from Haivision libsrt 1.5.7 srt.h
+    private const int SRTO_RCVSYN = 2;
+    private const int SRTO_RENDEZVOUS = 12;
+    private const int SRTO_RCVTIMEO = 14;
+    private const int SRTO_REUSEADDR = 15;
+    private const int SRTO_PASSPHRASE = 26;
+    private const int SRTO_PBKEYLEN = 27;
+    private const int SRTO_CONNTIMEO = 36;
+    private const int SRTO_RCVLATENCY = 43;
+    private const int SRTO_STREAMID = 46;
+    private const int SRTO_TRANSTYPE = 50;
+    private const int SRTT_LIVE = 0;
+
+    // Exact CBytePerfMon (SRT_TRACEBSTATS) layout from Haivision libsrt 1.5.7 srt.h (lines 305-410)
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SRT_TRACEBSTATS
+    {
+        public long msTimeStamp;
+        public long pktSentTotal;
+        public long pktRecvTotal;
+        public int pktSndLossTotal;
+        public int pktRcvLossTotal;
+        public int pktRetransTotal;
+        public int pktSentACKTotal;
+        public int pktRecvACKTotal;
+        public int pktSentNAKTotal;
+        public int pktRecvNAKTotal;
+        public long usSndDurationTotal;
+        public int pktSndDropTotal;
+        public int pktRcvDropTotal;
+        public int pktRcvUndecryptTotal;
+        public ulong byteSentTotal;
+        public ulong byteRecvTotal;
+        public ulong byteRcvLossTotal;
+        public ulong byteRetransTotal;
+        public ulong byteSndDropTotal;
+        public ulong byteRcvDropTotal;
+        public ulong byteRcvUndecryptTotal;
+
+        public long pktSent;
+        public long pktRecv;
+        public int pktSndLoss;
+        public int pktRcvLoss;
+        public int pktRetrans;
+        public int pktRcvRetrans;
+        public int pktSentACK;
+        public int pktRecvACK;
+        public int pktSentNAK;
+        public int pktRecvNAK;
+        public double mbpsSendRate;
+        public double mbpsRecvRate;
+        public long usSndDuration;
+        public int pktReorderDistance;
+        public double pktRcvAvgBelatedTime;
+        public long pktRcvBelated;
+        public int pktSndDrop;
+        public int pktRcvDrop;
+        public int pktRcvUndecrypt;
+        public ulong byteSent;
+        public ulong byteRecv;
+        public ulong byteRcvLoss;
+        public ulong byteRetrans;
+        public ulong byteSndDrop;
+        public ulong byteRcvDrop;
+        public ulong byteRcvUndecrypt;
+
+        public double usPktSndPeriod;
+        public int pktFlowWindow;
+        public int pktCongestionWindow;
+        public int pktFlightSize;
+        public double msRTT;
+        public double mbpsBandwidth;
+        public int byteAvailSndBuf;
+        public int byteAvailRcvBuf;
+        public double mbpsMaxBW;
+        public int byteMSS;
+
+        public int pktSndBuf;
+        public int byteSndBuf;
+        public int msSndBuf;
+        public int msSndTsbPdDelay;
+
+        public int pktRcvBuf;
+        public int byteRcvBuf;
+        public int msRcvBuf;
+        public int msRcvTsbPdDelay;
+
+        public int pktSndFilterExtraTotal;
+        public int pktRcvFilterExtraTotal;
+        public int pktRcvFilterSupplyTotal;
+        public int pktRcvFilterLossTotal;
+
+        public int pktSndFilterExtra;
+        public int pktRcvFilterExtra;
+        public int pktRcvFilterSupply;
+        public int pktRcvFilterLoss;
+        public int pktReorderTolerance;
+
+        public long pktSentUniqueTotal;
+        public long pktRecvUniqueTotal;
+        public ulong byteSentUniqueTotal;
+        public ulong byteRecvUniqueTotal;
+
+        public long pktSentUnique;
+        public long pktRecvUnique;
+        public ulong byteSentUnique;
+        public ulong byteRecvUnique;
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int FnSrtStartup();
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int FnSrtCleanup();
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int FnSrtCreateSocket();
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int FnSrtClose(int u);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int FnSrtSetSockFlag(int u, int opt, IntPtr optval, int optlen);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int FnSrtBind(int u, byte[] name, int namelen);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int FnSrtListen(int u, int backlog);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int FnSrtAccept(int u, byte[] addr, ref int addrlen);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int FnSrtConnect(int u, byte[] name, int namelen);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int FnSrtRecv(int u, byte[] buf, int len);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int FnSrtBStats(int u, ref SRT_TRACEBSTATS perf, int clear);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate IntPtr FnSrtGetLastErrorStr();
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int FnSrtGetLastError(IntPtr errnoLoc);
+
+    private static readonly object LibLock = new();
+    private static bool _libLoaded;
+    private static bool _libLoadAttempted;
+    private static IntPtr _libHandle;
+    private static FnSrtStartup? _srtStartup;
+    private static FnSrtCleanup? _srtCleanup;
+    private static FnSrtCreateSocket? _srtCreateSocket;
+    private static FnSrtClose? _srtClose;
+    private static FnSrtSetSockFlag? _srtSetSockFlag;
+    private static FnSrtBind? _srtBind;
+    private static FnSrtListen? _srtListen;
+    private static FnSrtAccept? _srtAccept;
+    private static FnSrtConnect? _srtConnect;
+    private static FnSrtRecv? _srtRecv;
+    private static FnSrtBStats? _srtBStats;
+    private static FnSrtGetLastErrorStr? _srtGetLastErrorStr;
+    private static FnSrtGetLastError? _srtGetLastError;
+
+    // Collision-free loopback port registry across concurrent SRT slots
+    private static readonly object PortLock = new();
+    private static readonly HashSet<int> AllocatedPorts = new();
+
+    private CancellationTokenSource? _cts;
+    private Task? _worker;
+    private int _srtSock = SRT_INVALID_SOCK;
+    private int _listenSock = SRT_INVALID_SOCK;
+    private int _allocatedPort;
     private bool _disposed;
 
     public double RttMs { get; private set; }
@@ -21,116 +179,555 @@ public sealed class SrtStatsBridge : IDisposable
     public long PacketsDropped { get; private set; }
     public double RecvMbps { get; private set; }
     public bool HasLiveTelemetry { get; private set; }
+    public bool IsConnected { get; private set; }
+    public bool IsEncrypted { get; private set; }
+    public string LastError { get; private set; } = string.Empty;
     public string LocalUdpUrl { get; private set; } = string.Empty;
+    public int LocalUdpPort => _allocatedPort;
 
-    public static string? FindBinaryPath()
+    public static bool IsLibraryAvailable => EnsureLoaded();
+
+    public static string? FindLibraryDirectory()
     {
         string[] candidates =
         {
-            Path.Combine(AppContext.BaseDirectory, "srt-bin", "srt-live-transmit.exe"),
-            Path.Combine(AppContext.BaseDirectory, "srt-live-transmit.exe"),
-            Path.Combine(Path.GetDirectoryName(Environment.ProcessPath) ?? "", "srt-bin", "srt-live-transmit.exe")
+            Path.Combine(AppContext.BaseDirectory, "srt-bin"),
+            AppContext.BaseDirectory,
+            Path.Combine(Path.GetDirectoryName(Environment.ProcessPath) ?? "", "srt-bin")
         };
-        return candidates.FirstOrDefault(File.Exists);
+        return candidates.FirstOrDefault(dir => !string.IsNullOrWhiteSpace(dir) && File.Exists(Path.Combine(dir, "libsrt.dll")));
     }
 
-    public bool TryStart(string srtUrl)
+    private static bool EnsureLoaded()
+    {
+        if (_libLoaded) return true;
+        lock (LibLock)
+        {
+            if (_libLoaded) return true;
+            if (_libLoadAttempted) return false;
+            _libLoadAttempted = true;
+
+            try
+            {
+                var dir = FindLibraryDirectory();
+                if (dir == null) return false;
+
+                // Preload sibling MSYS2 UCRT64 runtime dependencies in topological order
+                foreach (var dep in new[] { "libwinpthread-1.dll", "libgcc_s_seh-1.dll", "libstdc++-6.dll", "libcrypto-4-x64.dll" })
+                {
+                    var depPath = Path.Combine(dir, dep);
+                    if (File.Exists(depPath))
+                        NativeLibrary.TryLoad(depPath, out _);
+                }
+
+                if (!NativeLibrary.TryLoad(Path.Combine(dir, "libsrt.dll"), out _libHandle))
+                    return false;
+
+                _srtStartup = GetFn<FnSrtStartup>("srt_startup");
+                _srtCleanup = GetFn<FnSrtCleanup>("srt_cleanup");
+                _srtCreateSocket = GetFn<FnSrtCreateSocket>("srt_create_socket");
+                _srtClose = GetFn<FnSrtClose>("srt_close");
+                _srtSetSockFlag = GetFn<FnSrtSetSockFlag>("srt_setsockflag");
+                _srtBind = GetFn<FnSrtBind>("srt_bind");
+                _srtListen = GetFn<FnSrtListen>("srt_listen");
+                _srtAccept = GetFn<FnSrtAccept>("srt_accept");
+                _srtConnect = GetFn<FnSrtConnect>("srt_connect");
+                _srtRecv = GetFn<FnSrtRecv>("srt_recv");
+                _srtBStats = GetFn<FnSrtBStats>("srt_bstats");
+                _srtGetLastErrorStr = GetFn<FnSrtGetLastErrorStr>("srt_getlasterror_str");
+                _srtGetLastError = GetFn<FnSrtGetLastError>("srt_getlasterror");
+
+                if (_srtStartup == null || _srtCreateSocket == null || _srtClose == null ||
+                    _srtSetSockFlag == null || _srtConnect == null || _srtRecv == null || _srtBStats == null)
+                    return false;
+
+                if (_srtStartup() < 0) return false;
+
+                AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+                {
+                    try { _srtCleanup?.Invoke(); } catch { }
+                };
+
+                _libLoaded = true;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
+    private static T? GetFn<T>(string name) where T : Delegate =>
+        NativeLibrary.TryGetExport(_libHandle, name, out var ptr)
+            ? Marshal.GetDelegateForFunctionPointer<T>(ptr)
+            : null;
+
+    /// <summary>
+    /// Starts an in-process libsrt relay from the configured SRT source to a dynamically allocated loopback UDP port.
+    /// Passphrase is decrypted transiently to a byte[] only for srt_setsockflag(SRTO_PASSPHRASE) and immediately zeroed.
+    /// </summary>
+    public bool TryStart(SlotConfig config)
     {
         Stop();
-        var bin = FindBinaryPath();
-        if (bin == null || string.IsNullOrWhiteSpace(srtUrl)) return false;
+        LastError = string.Empty;
 
-        int port = AllocateFreeUdpPort();
+        if (config.Kind != SourceKind.Srt || string.IsNullOrWhiteSpace(config.Url))
+            return false;
+
+        if (!EnsureLoaded())
+        {
+            LastError = "libsrt.dll 로드 실패";
+            return false;
+        }
+
+        if (!TryParseSrtConfig(config, out var parsed, out var parseErr))
+        {
+            LastError = parseErr;
+            return false;
+        }
+
+        int port = TryAllocateUniqueUdpPort();
+        if (port <= 0)
+        {
+            ClearParsedSecrets(ref parsed);
+            LastError = "로컬 중계 UDP 포트 할당 실패";
+            return false;
+        }
+
+        _allocatedPort = port;
         LocalUdpUrl = $"udp://127.0.0.1:{port}?overrun_nonfatal=1&fifo_size=500000";
+        IsEncrypted = parsed.PassphraseBytes.Length > 0;
+
+        _cts = new CancellationTokenSource();
+        var ct = _cts.Token;
+
+        _worker = Task.Run(() => RelayLoop(parsed, port, ct), ct);
+        return true;
+    }
+
+    private struct ParsedSrtParams
+    {
+        public string Host;
+        public int Port;
+        public string Mode; // caller, listener, rendezvous
+        public int LatencyMs;
+        public int PbKeyLen;
+        public string StreamId;
+        public byte[] PassphraseBytes;
+    }
+
+    private static void ClearParsedSecrets(ref ParsedSrtParams p)
+    {
+        if (p.PassphraseBytes != null && p.PassphraseBytes.Length > 0)
+            CryptographicOperations.ZeroMemory(p.PassphraseBytes);
+        p.PassphraseBytes = Array.Empty<byte>();
+    }
+
+    private static bool TryParseSrtConfig(SlotConfig config, out ParsedSrtParams result, out string error)
+    {
+        result = new ParsedSrtParams
+        {
+            Host = string.Empty,
+            Port = 0,
+            Mode = "caller",
+            LatencyMs = config.SrtLatencyMs > 0 ? config.SrtLatencyMs : 120,
+            PbKeyLen = 0,
+            StreamId = config.SrtStreamId?.Trim() ?? string.Empty,
+            PassphraseBytes = Array.Empty<byte>()
+        };
+        error = string.Empty;
+
+        var raw = config.Url.Trim();
+        if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri) ||
+            !uri.Scheme.Equals("srt", StringComparison.OrdinalIgnoreCase) ||
+            uri.Port <= 0 || uri.Port > 65535)
+        {
+            error = "SRT 주소 형식 오류 (예: srt://host:9000)";
+            return false;
+        }
+
+        result.Host = uri.Host;
+        result.Port = uri.Port;
+
+        // Parse query parameters without leaving secrets in exceptions
+        var query = uri.Query.TrimStart('?');
+        string? inlinePass = null;
+        if (!string.IsNullOrEmpty(query))
+        {
+            foreach (var part in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                int eq = part.IndexOf('=');
+                if (eq <= 0) continue;
+                var key = Uri.UnescapeDataString(part[..eq]).Trim().ToLowerInvariant();
+                var val = Uri.UnescapeDataString(part[(eq + 1)..]);
+                switch (key)
+                {
+                    case "mode":
+                        result.Mode = val.Trim().ToLowerInvariant();
+                        break;
+                    case "latency":
+                    case "rcvlatency":
+                        if (int.TryParse(val, out int lat) && lat > 0)
+                            result.LatencyMs = lat > 10000 ? lat / 1000 : lat;
+                        break;
+                    case "pbkeylen":
+                        if (int.TryParse(val, out int kl) && (kl == 16 || kl == 24 || kl == 32))
+                            result.PbKeyLen = kl;
+                        break;
+                    case "streamid":
+                        if (string.IsNullOrEmpty(result.StreamId))
+                            result.StreamId = val;
+                        break;
+                    case "passphrase":
+                        inlinePass = val;
+                        break;
+                }
+            }
+        }
+
+        // Priority: DPAPI-protected SlotConfig.SrtPassphrase, fallback to inline URI passphrase
+        if (!string.IsNullOrEmpty(config.SrtPassphrase))
+        {
+            result.PassphraseBytes = SecretProtector.UnprotectToUtf8Bytes(config.SrtPassphrase);
+        }
+        else if (!string.IsNullOrEmpty(inlinePass))
+        {
+            result.PassphraseBytes = Encoding.UTF8.GetBytes(inlinePass);
+        }
+
+        if (result.PassphraseBytes.Length > 0 && (result.PassphraseBytes.Length < 10 || result.PassphraseBytes.Length > 79))
+        {
+            ClearParsedSecrets(ref result);
+            error = "SRT Passphrase는 10~79자여야 합니다";
+            return false;
+        }
+
+        return true;
+    }
+
+    private void RelayLoop(ParsedSrtParams p, int localUdpPort, CancellationToken ct)
+    {
+        int sock = SRT_INVALID_SOCK;
+        int dataSock = SRT_INVALID_SOCK;
+        UdpClient? udpOut = null;
 
         try
         {
-            var psi = new ProcessStartInfo
+            sock = _srtCreateSocket!();
+            if (sock == SRT_INVALID_SOCK)
             {
-                FileName = bin,
-                WorkingDirectory = Path.GetDirectoryName(bin) ?? AppContext.BaseDirectory,
-                Arguments = $"-s:1000 -pf:json -q \"{srtUrl}\" \"udp://127.0.0.1:{port}\"",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
+                LastError = $"SRT 소켓 생성 실패 ({GetSafeSrtError()})";
+                return;
+            }
+            _srtSock = sock;
 
-            _proc = Process.Start(psi);
-            if (_proc == null) return false;
+            SetIntOpt(sock, SRTO_TRANSTYPE, SRTT_LIVE);
+            SetBoolOpt(sock, SRTO_RCVSYN, true);
+            SetIntOpt(sock, SRTO_RCVLATENCY, Math.Clamp(p.LatencyMs, 20, 8000));
+            SetIntOpt(sock, SRTO_CONNTIMEO, 4000);
+            SetIntOpt(sock, SRTO_RCVTIMEO, 500);
+            SetBoolOpt(sock, SRTO_REUSEADDR, true);
 
-            _proc.OutputDataReceived += (_, e) => ParseStatsLine(e.Data);
-            _proc.ErrorDataReceived += (_, e) => ParseStatsLine(e.Data);
-            _proc.BeginOutputReadLine();
-            _proc.BeginErrorReadLine();
-            return true;
+            if (p.Mode != "listener" && !string.IsNullOrEmpty(p.StreamId))
+            {
+                var sidBytes = Encoding.UTF8.GetBytes(p.StreamId);
+                SetBytesOpt(sock, SRTO_STREAMID, sidBytes);
+            }
+
+            if (p.PassphraseBytes.Length > 0)
+            {
+                if (p.PbKeyLen is 16 or 24 or 32)
+                    SetIntOpt(sock, SRTO_PBKEYLEN, p.PbKeyLen);
+
+                int rcPass = SetBytesOpt(sock, SRTO_PASSPHRASE, p.PassphraseBytes);
+                // Immediately scrub plaintext passphrase from memory right after passing to libsrt socket
+                ClearParsedSecrets(ref p);
+                if (rcPass == SRT_ERROR)
+                {
+                    LastError = $"SRT 암호화 설정 실패 ({GetSafeSrtError()})";
+                    return;
+                }
+            }
+
+            var ipAddr = ResolveIpv4(p.Host, p.Mode == "listener");
+            if (ipAddr == null)
+            {
+                LastError = "SRT 호스트 주소 해석 실패";
+                return;
+            }
+            var sockAddr = BuildSockAddrIn(ipAddr, p.Port);
+
+            if (p.Mode == "listener")
+            {
+                if (_srtBind!(sock, sockAddr, sockAddr.Length) == SRT_ERROR ||
+                    _srtListen!(sock, 1) == SRT_ERROR)
+                {
+                    LastError = $"SRT Listener 바인드 실패 ({GetSafeSrtError()})";
+                    return;
+                }
+                _listenSock = sock;
+
+                var peerAddr = new byte[16];
+                int peerLen = peerAddr.Length;
+                while (!ct.IsCancellationRequested)
+                {
+                    dataSock = _srtAccept!(sock, peerAddr, ref peerLen);
+                    if (dataSock != SRT_INVALID_SOCK) break;
+                    int err = _srtGetLastError?.Invoke(IntPtr.Zero) ?? 0;
+                    if (err == 6003 || err == 6002) continue; // timeout / async again
+                    if (ct.IsCancellationRequested) return;
+                    LastError = $"SRT 연결 대기 오류 ({GetSafeSrtError()})";
+                    return;
+                }
+                _srtSock = dataSock;
+                SetIntOpt(dataSock, SRTO_RCVTIMEO, 500);
+            }
+            else
+            {
+                if (p.Mode == "rendezvous")
+                {
+                    SetBoolOpt(sock, SRTO_RENDEZVOUS, true);
+                    var anyAddr = BuildSockAddrIn(IPAddress.Any, p.Port);
+                    if (_srtBind!(sock, anyAddr, anyAddr.Length) == SRT_ERROR)
+                    {
+                        LastError = $"SRT Rendezvous 바인드 실패 ({GetSafeSrtError()})";
+                        return;
+                    }
+                }
+
+                if (_srtConnect!(sock, sockAddr, sockAddr.Length) == SRT_ERROR)
+                {
+                    LastError = $"SRT 연결 실패 ({GetSafeSrtError()})";
+                    return;
+                }
+                dataSock = sock;
+            }
+
+            if (ct.IsCancellationRequested) return;
+
+            IsConnected = true;
+            LastError = string.Empty;
+
+            udpOut = new UdpClient();
+            var localEp = new IPEndPoint(IPAddress.Loopback, localUdpPort);
+            var recvBuf = new byte[1500];
+            var lastStatsUtc = DateTime.UtcNow;
+
+            while (!ct.IsCancellationRequested)
+            {
+                int n = _srtRecv!(dataSock, recvBuf, recvBuf.Length);
+                if (n > 0)
+                {
+                    udpOut.Send(recvBuf, n, localEp);
+                }
+                else if (n == SRT_ERROR)
+                {
+                    int err = _srtGetLastError?.Invoke(IntPtr.Zero) ?? 0;
+                    // 6002 = SRT_EASYNCRCV, 6003 = SRT_ETIMEOUT (expected on 500ms rcv timeout)
+                    if (err != 6002 && err != 6003)
+                    {
+                        if (!ct.IsCancellationRequested)
+                            LastError = $"SRT 수신 종료 ({GetSafeSrtError()})";
+                        break;
+                    }
+                }
+
+                var now = DateTime.UtcNow;
+                if ((now - lastStatsUtc).TotalMilliseconds >= 1000)
+                {
+                    lastStatsUtc = now;
+                    var perf = default(SRT_TRACEBSTATS);
+                    if (_srtBStats!(dataSock, ref perf, 1) == 0)
+                    {
+                        RttMs = double.IsFinite(perf.msRTT) ? Math.Max(0, perf.msRTT) : 0;
+                        RecvMbps = double.IsFinite(perf.mbpsRecvRate) ? Math.Max(0, perf.mbpsRecvRate) : 0;
+                        PacketsLost = perf.pktRcvLossTotal;
+                        PacketsDropped = perf.pktRcvDropTotal;
+                        RetransPercent = perf.pktRecv > 0
+                            ? Math.Clamp((perf.pktRcvRetrans * 100.0) / perf.pktRecv, 0, 100)
+                            : 0;
+                        HasLiveTelemetry = true;
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (!ct.IsCancellationRequested)
+                LastError = $"SRT 브리지 예외: {SecretProtector.SanitizeUrlForLogs(ex.Message)}";
+        }
+        finally
+        {
+            ClearParsedSecrets(ref p);
+            IsConnected = false;
+            try { udpOut?.Dispose(); } catch { }
+            CloseSocketSafe(ref dataSock);
+            if (sock != dataSock) CloseSocketSafe(ref sock);
+            _srtSock = SRT_INVALID_SOCK;
+            _listenSock = SRT_INVALID_SOCK;
+        }
+    }
+
+    private static int SetBoolOpt(int sock, int opt, bool value)
+    {
+        IntPtr mem = Marshal.AllocHGlobal(1);
+        try
+        {
+            Marshal.WriteByte(mem, value ? (byte)1 : (byte)0);
+            return _srtSetSockFlag!(sock, opt, mem, 1);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(mem);
+        }
+    }
+
+    private static int SetIntOpt(int sock, int opt, int value)
+    {
+        IntPtr mem = Marshal.AllocHGlobal(sizeof(int));
+        try
+        {
+            Marshal.WriteInt32(mem, value);
+            return _srtSetSockFlag!(sock, opt, mem, sizeof(int));
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(mem);
+        }
+    }
+
+    private static unsafe int SetBytesOpt(int sock, int opt, byte[] bytes)
+    {
+        if (bytes.Length == 0) return 0;
+        fixed (byte* ptr = bytes)
+        {
+            return _srtSetSockFlag!(sock, opt, (IntPtr)ptr, bytes.Length);
+        }
+    }
+
+    private static string GetSafeSrtError()
+    {
+        try
+        {
+            var ptr = _srtGetLastErrorStr?.Invoke() ?? IntPtr.Zero;
+            var msg = ptr != IntPtr.Zero ? Marshal.PtrToStringUTF8(ptr) ?? "SRT error" : "SRT error";
+            return SecretProtector.SanitizeUrlForLogs(msg);
         }
         catch
         {
-            Stop();
-            return false;
+            return "SRT error";
         }
     }
 
-    private void ParseStatsLine(string? line)
+    private static IPAddress? ResolveIpv4(string host, bool isListener)
     {
-        if (string.IsNullOrWhiteSpace(line)) return;
-        int idx = line.IndexOf('{');
-        if (idx < 0) return;
+        if (string.IsNullOrWhiteSpace(host) || host == "0.0.0.0")
+            return isListener ? IPAddress.Any : IPAddress.Loopback;
+
+        if (IPAddress.TryParse(host, out var parsed) && parsed.AddressFamily == AddressFamily.InterNetwork)
+            return parsed;
 
         try
         {
-            using var doc = JsonDocument.Parse(line[idx..]);
-            var root = doc.RootElement;
-
-            if (root.TryGetProperty("link", out var link) && link.TryGetProperty("rtt", out var rttEl))
-                RttMs = rttEl.GetDouble();
-
-            if (root.TryGetProperty("recv", out var recv))
-            {
-                long pkts = recv.TryGetProperty("packets", out var p) ? p.GetInt64() : 0;
-                long lost = recv.TryGetProperty("packetsLost", out var l) ? l.GetInt64() : 0;
-                long retx = recv.TryGetProperty("packetsRetransmitted", out var rx) ? rx.GetInt64() : 0;
-                long drop = recv.TryGetProperty("packetsDropped", out var d) ? d.GetInt64() : 0;
-                double mbps = recv.TryGetProperty("mbitRate", out var m) ? m.GetDouble() : 0;
-
-                PacketsLost = lost;
-                PacketsDropped = drop;
-                RecvMbps = mbps;
-                RetransPercent = pkts > 0 ? Math.Clamp((retx * 100.0) / pkts, 0, 100) : 0;
-                HasLiveTelemetry = true;
-            }
+            var addrs = Dns.GetHostAddresses(host);
+            return addrs.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork);
         }
-        catch { }
+        catch
+        {
+            return null;
+        }
     }
 
-    public string FormatStats() =>
-        HasLiveTelemetry
-            ? $"RTT {RttMs:F1}ms · Retx {RetransPercent:F1}% · Loss {PacketsLost}"
-            : "SRT telemetry waiting";
-
-    private static int AllocateFreeUdpPort()
+    private static byte[] BuildSockAddrIn(IPAddress ipv4, int port)
     {
-        using var udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        return ((IPEndPoint)udp.Client.LocalEndPoint!).Port;
+        // Win32 sockaddr_in (16 bytes): sin_family (AF_INET=2), sin_port (big-endian), sin_addr (4 bytes), sin_zero (8 bytes)
+        var buf = new byte[16];
+        buf[0] = 2; // AF_INET little-endian
+        buf[1] = 0;
+        buf[2] = (byte)((port >> 8) & 0xFF);
+        buf[3] = (byte)(port & 0xFF);
+        var ipBytes = ipv4.GetAddressBytes();
+        Buffer.BlockCopy(ipBytes, 0, buf, 4, 4);
+        return buf;
+    }
+
+    private static int TryAllocateUniqueUdpPort()
+    {
+        lock (PortLock)
+        {
+            for (int attempt = 0; attempt < 24; attempt++)
+            {
+                try
+                {
+                    using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+                    int port = ((IPEndPoint)probe.Client.LocalEndPoint!).Port;
+                    if (port > 0 && AllocatedPorts.Add(port))
+                        return port;
+                }
+                catch { }
+            }
+            return -1;
+        }
+    }
+
+    private static void ReleaseAllocatedPort(ref int port)
+    {
+        if (port <= 0) return;
+        lock (PortLock)
+        {
+            AllocatedPorts.Remove(port);
+        }
+        port = 0;
+    }
+
+    private static void CloseSocketSafe(ref int sock)
+    {
+        int s = Interlocked.Exchange(ref sock, SRT_INVALID_SOCK);
+        if (s != SRT_INVALID_SOCK)
+        {
+            try { _srtClose?.Invoke(s); } catch { }
+        }
+    }
+
+    public string FormatStats()
+    {
+        if (!string.IsNullOrWhiteSpace(LastError) && !IsConnected)
+            return LastError;
+
+        string encTag = IsEncrypted ? "🔒 " : "";
+        return HasLiveTelemetry
+            ? $"{encTag}RTT {RttMs:F1}ms · Retx {RetransPercent:F1}% · Loss {PacketsLost}"
+            : $"{encTag}SRT 연결 중...";
     }
 
     public void Stop()
     {
         HasLiveTelemetry = false;
+        IsConnected = false;
+        IsEncrypted = false;
         RttMs = 0;
         RetransPercent = 0;
         PacketsLost = 0;
         PacketsDropped = 0;
         RecvMbps = 0;
+
+        try { _cts?.Cancel(); } catch { }
+        CloseSocketSafe(ref _srtSock);
+        CloseSocketSafe(ref _listenSock);
+
         try
         {
-            if (_proc != null && !_proc.HasExited)
-                _proc.Kill(entireProcessTree: true);
+            if (_worker != null && !_worker.IsCompleted)
+                _worker.Wait(1200);
         }
         catch { }
-        try { _proc?.Dispose(); } catch { }
-        _proc = null;
+
+        try { _cts?.Dispose(); } catch { }
+        _cts = null;
+        _worker = null;
+        LocalUdpUrl = string.Empty;
+        ReleaseAllocatedPort(ref _allocatedPort);
     }
 
     public void Dispose()

@@ -75,6 +75,7 @@ public partial class SettingsWindow : Window
         ReconnectSecInput.Text = Settings.AutoReconnectSeconds.ToString();
         SilenceDbInput.Text = Settings.SilenceAlertThresholdDb.ToString();
         SilenceSecInput.Text = Settings.SilenceAlertDurationSec.ToString();
+        BlackSecInput.Text = Math.Clamp(Settings.BlackAlertDurationSec, 1.0, 30.0).ToString("0.#");
         FreezeAlertCheck.IsChecked = Settings.EnableFreezeAlert;
         BlackAlertCheck.IsChecked = Settings.EnableBlackAlert;
         ShowVuCheck.IsChecked = Settings.ShowVuMeters;
@@ -153,6 +154,7 @@ public partial class SettingsWindow : Window
         Settings.AutoReconnectSeconds = int.TryParse(ReconnectSecInput.Text, out int rc) ? Math.Max(0, rc) : 3;
         Settings.SilenceAlertThresholdDb = int.TryParse(SilenceDbInput.Text, out int db) ? db : -60;
         Settings.SilenceAlertDurationSec = int.TryParse(SilenceSecInput.Text, out int ssec) ? Math.Max(1, ssec) : 1;
+        Settings.BlackAlertDurationSec = double.TryParse(BlackSecInput.Text, out double bsec) ? Math.Clamp(bsec, 1.0, 30.0) : 3.0;
         Settings.EnableFreezeAlert = FreezeAlertCheck.IsChecked == true;
         Settings.EnableBlackAlert = BlackAlertCheck.IsChecked == true;
         Settings.ShowVuMeters = ShowVuCheck.IsChecked == true;

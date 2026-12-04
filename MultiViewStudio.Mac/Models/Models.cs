@@ -24,6 +24,7 @@ public class SlotConfig
     public string LocalWatchFolder { get; set; } = string.Empty;
     public bool LocalLoop { get; set; } = true;
     public double LocalSpeed { get; set; } = 1.0;
+    public bool EnableBlackAlert { get; set; } = true;
 
     public SlotConfig Clone() => (SlotConfig)MemberwiseClone();
 

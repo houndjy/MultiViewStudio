@@ -232,6 +232,7 @@ public sealed class NdiVideoEngine : IDisposable
     public double PeakRightDb { get; private set; } = -60;
     public bool IsConnected { get; private set; }
     public bool IsCurrentFrameBlack { get; private set; }
+    public volatile bool BlackDetectionEnabled;
     public long ReceivedVideoFrames { get; private set; }
     public string StatsText { get; private set; } = "NDI 대기 중";
 
@@ -380,7 +381,10 @@ public sealed class NdiVideoEngine : IDisposable
         int len = srcStride * h;
         if (len <= 0) return;
 
-        IsCurrentFrameBlack = BlackEventLogger.IsBgraFrameBlack((byte*)frame.p_data, w, h, srcStride, len);
+        if (BlackDetectionEnabled)
+            IsCurrentFrameBlack = BlackEventLogger.IsBgraFrameBlack((byte*)frame.p_data, w, h, srcStride, len);
+        else
+            IsCurrentFrameBlack = false;
 
         var copy = new byte[len];
         Marshal.Copy(frame.p_data, copy, 0, len);

@@ -34,7 +34,9 @@ public partial class SourcePickerWindow : Window
         NdiLowBwCheck.IsChecked = ResultConfig.NdiLowBandwidth;
         SrtLatencyInput.Text = ResultConfig.SrtLatencyMs.ToString();
         SrtStreamIdInput.Text = ResultConfig.SrtStreamId;
-        SrtPassphraseInput.Text = ResultConfig.SrtPassphrase;
+        // Decrypt DPAPI-protected passphrase only when editing this slot
+        SrtPassphraseInput.Text = SecretProtector.Unprotect(ResultConfig.SrtPassphrase);
+        SlotBlackAlertCheck.IsChecked = ResultConfig.EnableBlackAlert;
 
         LocalFolderInput.Text = string.IsNullOrWhiteSpace(ResultConfig.LocalWatchFolder)
             ? Environment.GetFolderPath(Environment.SpecialFolder.MyVideos)
@@ -48,6 +50,8 @@ public partial class SourcePickerWindow : Window
             Title = $"CH {slotIndex + 1} Source Settings";
             TitleText.Text = $"CH {slotIndex + 1} Source Settings";
             TabNetwork.Header = "Network Streams (NDI / OMT / SRT / RTMP)";
+            SlotBlackAlertCheck.Content = "Enable Black Detection";
+            WebBlackExcludedNote.Text = "ℹ Web (WebView2) slots are excluded from full-black detection.";
         }
 
         // Select initial tab
@@ -209,6 +213,7 @@ public partial class SourcePickerWindow : Window
     {
         ResultConfig.Name = string.IsNullOrWhiteSpace(NameInput.Text) ? $"CH {ResultConfig.Index + 1}" : NameInput.Text.Trim();
         ResultConfig.VolumeGain = (int)GainSlider.Value;
+        ResultConfig.EnableBlackAlert = SlotBlackAlertCheck.IsChecked == true;
 
         if (SourceTabs.SelectedIndex == 0)
         {
@@ -240,7 +245,9 @@ public partial class SourcePickerWindow : Window
                 ResultConfig.PlatformLabel = "SRT";
                 ResultConfig.SrtLatencyMs = int.TryParse(SrtLatencyInput.Text, out int lat) ? lat : 120;
                 ResultConfig.SrtStreamId = SrtStreamIdInput.Text.Trim();
-                ResultConfig.SrtPassphrase = SrtPassphraseInput.Text.Trim();
+                // Immediately protect passphrase with DPAPI before keeping in memory
+                var rawPass = SrtPassphraseInput.Text.Trim();
+                ResultConfig.SrtPassphrase = string.IsNullOrEmpty(rawPass) ? string.Empty : SecretProtector.Protect(rawPass);
             }
             else
             {

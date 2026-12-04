@@ -79,6 +79,15 @@ public sealed class MacWkWebViewHost : NativeControlHost
                     const t = el.tagName;
                     return t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT' || el.isContentEditable;
                   }
+                  const blockMouse = (e) => {
+                    if (!window.__mvHoverLocked) return;
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    e.stopPropagation();
+                  };
+                  ['click','dblclick','auxclick','mousedown','mouseup','pointerdown','pointerup','pointermove','mousemove','mouseover','mouseenter','contextmenu','wheel','touchstart'].forEach(ev => {
+                    window.addEventListener(ev, blockMouse, { capture: true, passive: false });
+                  });
                   window.addEventListener('keydown', (e) => {
                     if (e.ctrlKey || e.altKey || e.metaKey) return;
                     if (isEditable(document.activeElement) || isEditable(e.target)) return;
@@ -223,12 +232,19 @@ public sealed class MacWkWebViewHost : NativeControlHost
               const crop = {{(_cropEnabled ? "true" : "false")}};
               const hlock = {{(_hoverLocked ? "true" : "false")}};
               document.querySelectorAll('video, audio').forEach(m => { try { m.muted = muted; m.volume = vol; } catch {} });
+              window.__mvHoverLocked = hlock;
               const hid = '__mv_mac_hlock__';
+              const shid = '__mv_mac_hlock_shield__';
               let hst = document.getElementById(hid);
+              let sh = document.getElementById(shid);
               if (hlock) {
-                if (!hst) { hst = document.createElement('style'); hst.id = hid; document.head.appendChild(hst); }
-                hst.textContent = 'html,body,*{pointer-events:none!important;cursor:default!important;}';
-              } else if (hst) { hst.remove(); }
+                if (!hst) { hst = document.createElement('style'); hst.id = hid; (document.head || document.documentElement).appendChild(hst); }
+                hst.textContent = 'body,body *{pointer-events:none!important;} #__mv_mac_hlock_shield__{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;z-index:2147483647!important;background:transparent!important;pointer-events:all!important;cursor:default!important;}';
+                if (!sh) { sh = document.createElement('div'); sh.id = shid; document.documentElement.appendChild(sh); }
+              } else {
+                if (hst) hst.remove();
+                if (sh) sh.remove();
+              }
               const sid = '__mv_mac_crop__';
               let st = document.getElementById(sid);
               if (crop) {

@@ -39,6 +39,7 @@ public sealed class MacSlotControl : UserControl, IDisposable
     private readonly MacWkWebViewHost _webHost;
     private readonly Image _omtImage;
     private readonly MacOmtEngine _omtEngine;
+    private System.Diagnostics.Process? _externalMpvProc;
     private readonly Border _placeholder;
     private readonly TextBlock _placeholderTitle;
     private readonly TextBlock _placeholderSub;
@@ -402,6 +403,7 @@ public sealed class MacSlotControl : UserControl, IDisposable
 
     public void LoadSource()
     {
+        MacMpvHelper.StopProcess(ref _externalMpvProc);
         _omtEngine.Stop();
         _omtImage.IsVisible = false;
         _webHost.IsVisible = false;
@@ -455,9 +457,9 @@ public sealed class MacSlotControl : UserControl, IDisposable
                 var mpv = MacMpvHelper.FindMpvBinary();
                 if (mpv != null)
                 {
-                    MacMpvHelper.LaunchExternalMpvPlayer(_config.Url, _config.Name, !_isAudioActive, _config.VolumeGain);
+                    _externalMpvProc = MacMpvHelper.LaunchExternalMpvPlayer(_config.Url, _config.Name, !_isAudioActive, _config.VolumeGain);
                     _placeholderTitle.Text = $"{_config.PlatformLabel} mpv 플레이어 실행됨";
-                    _placeholderSub.Text = _config.Url;
+                    _placeholderSub.Text = System.Text.RegularExpressions.Regex.Replace(_config.Url, @"([?&](?:passphrase|streamid)=)([^&\s]+)", "$1***", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
                     SetStatus("● LIVE", "#10B981", "mpv VideoToolbox");
                 }
                 else
@@ -514,6 +516,7 @@ public sealed class MacSlotControl : UserControl, IDisposable
         if (_disposed) return;
         _disposed = true;
         _timer.Stop();
+        MacMpvHelper.StopProcess(ref _externalMpvProc);
         _omtEngine.Dispose();
     }
 }

@@ -4,8 +4,8 @@ using System.Runtime.InteropServices;
 namespace MultiViewStudio.Services;
 
 /// <summary>
-/// Logs full-black-screen start/end events with real wall-clock timestamps and provides
-/// lightweight native BGRA & Win32 HWND luminance sampling.
+/// Unified daily broadcast event logger (BLACK, SILENCE, DISCONNECT, RECONNECT) with wall-clock timestamps,
+/// sanitized URLs (never logs passphrases), and lightweight BGRA / Win32 HWND luminance sampling.
 /// </summary>
 public static class BlackEventLogger
 {
@@ -24,14 +24,31 @@ public static class BlackEventLogger
     public static string TodayLogFile =>
         Path.Combine(LogDirectory, $"black_events_{DateTime.Now:yyyy-MM-dd}.log");
 
-    public static void LogBlackStart(int channelNumber, string slotName, string sourceUrl)
+    public static void LogBlackStart(int channelNumber, string slotName, string sourceUrl) =>
+        LogEventStart("BLACK", channelNumber, slotName, sourceUrl);
+
+    public static void LogBlackEnd(int channelNumber, string slotName, double durationSeconds, string sourceUrl, DateTime? startLocal = null) =>
+        LogEventEnd("BLACK", channelNumber, slotName, durationSeconds, sourceUrl, startLocal);
+
+    public static void LogEventStart(string eventType, int channelNumber, string slotName, string sourceUrl, string? detail = null)
     {
-        WriteLine($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] [BLACK START] CH {channelNumber} ({slotName}) | {sourceUrl}");
+        var safeUrl = SecretProtector.SanitizeUrlForLogs(sourceUrl);
+        var extra = string.IsNullOrWhiteSpace(detail) ? "" : $" | {SecretProtector.SanitizeUrlForLogs(detail)}";
+        WriteLine($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] [{eventType} START] CH {channelNumber} ({slotName}){extra} | {safeUrl}");
     }
 
-    public static void LogBlackEnd(int channelNumber, string slotName, double durationSeconds, string sourceUrl)
+    public static void LogEventEnd(string eventType, int channelNumber, string slotName, double durationSeconds, string sourceUrl, DateTime? startLocal = null, string? detail = null)
     {
-        WriteLine($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] [BLACK END]   CH {channelNumber} ({slotName}) | Duration: {durationSeconds:F1}s | {sourceUrl}");
+        var safeUrl = SecretProtector.SanitizeUrlForLogs(sourceUrl);
+        var startStr = startLocal.HasValue ? $"Start: {startLocal.Value:HH:mm:ss.fff} | " : "";
+        var extra = string.IsNullOrWhiteSpace(detail) ? "" : $" | {SecretProtector.SanitizeUrlForLogs(detail)}";
+        WriteLine($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] [{eventType} END]   CH {channelNumber} ({slotName}) | {startStr}Duration: {durationSeconds:F1}s{extra} | {safeUrl}");
+    }
+
+    public static void LogReconnect(int channelNumber, string slotName, double outageSeconds, int attempts, string sourceUrl)
+    {
+        var safeUrl = SecretProtector.SanitizeUrlForLogs(sourceUrl);
+        WriteLine($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] [RECONNECT]     CH {channelNumber} ({slotName}) | Outage: {outageSeconds:F1}s | Attempts: {attempts} | {safeUrl}");
     }
 
     private static void WriteLine(string line)

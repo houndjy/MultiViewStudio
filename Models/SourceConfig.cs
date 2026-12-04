@@ -56,6 +56,9 @@ public class SlotConfig
     public bool LocalAutoNext { get; set; } = false;
     public double LocalSpeed { get; set; } = 1.0;
 
+    // Monitoring options (backward compatible default: enabled)
+    public bool EnableBlackAlert { get; set; } = true;
+
     public SlotConfig Clone() => (SlotConfig)MemberwiseClone();
 
     public string GetBadgeHex() => PlatformLabel.ToUpperInvariant() switch

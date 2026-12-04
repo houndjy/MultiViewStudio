@@ -70,9 +70,9 @@
           </Border>
 
           <Button x:Name="BtnMuteAll" Content="음소거" Style="{StaticResource MvButtonStyle}" Padding="7,3" Margin="0,0,3,0" ToolTip="모든 채널 음소거 (M)" Click="MuteAll_Click" />
+          <Button x:Name="BtnHoverLock" Content="🔓 잠금 OFF" Style="{StaticResource MvButtonStyle}" Padding="7,3" Margin="0,0,3,0" ToolTip="마우스 오버/클릭 잠금 토글 (F10)" Click="ToggleHoverLock_Click" />
           <Button x:Name="BtnStats" Content="통계" Style="{StaticResource MvButtonStyle}" Padding="7,3" Margin="0,0,3,0" ToolTip="상세 통계 오버레이 토글 (F9)" Click="ToggleStats_Click" />
           <Button x:Name="BtnClean" Content="클린" Style="{StaticResource MvButtonStyle}" Padding="7,3" Margin="0,0,3,0" ToolTip="클린뷰 헤더 숨김 (H)" Click="ToggleClean_Click" />
-          <Button x:Name="BtnHoverLock" Content="🔒 잠금" Style="{StaticResource MvButtonStyle}" Padding="7,3" Margin="0,0,3,0" ToolTip="마우스 오버/클릭 잠금 (F10)" Click="ToggleHoverLock_Click" />
           <Button x:Name="BtnFullscreen" Content="⛶ 전체" Style="{StaticResource MvButtonStyle}" Padding="7,3" Margin="0,0,3,0" ToolTip="전체화면 모드 (F11)" Click="ToggleFullscreen_Click" />
           <Button x:Name="BtnSyncAll" Content="동기화" Style="{StaticResource MvButtonStyle}" Padding="7,3" Margin="0,0,3,0" ToolTip="모든 라이브 스트림 최신 시점으로 동기화" Click="SyncAll_Click" />
           <Button x:Name="BtnNewWin" Content="+ 창" Style="{StaticResource MvButtonStyle}" Padding="7,3" Margin="0,0,3,0" ToolTip="보조 모니터용 새 멀티뷰 창 열기" Click="NewWindow_Click" />

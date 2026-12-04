@@ -128,14 +128,26 @@ public static class WebView2SharedEnvironment
                 return null;
               }
 
-              // Report slot targeting when user clicks/focuses inside a web slot
+              // Report slot targeting when user clicks/focuses inside a web slot (unless hover/click locked)
               window.addEventListener('pointerdown', () => {
+                if (window.__mvHoverLocked) return;
                 try {
                   if (window.chrome && window.chrome.webview) {
                     window.chrome.webview.postMessage(JSON.stringify({ type: 'mv_slot_focus' }));
                   }
                 } catch {}
               }, true);
+
+              // Block all mouse hover, click, contextmenu, and wheel events when F10 Hover/Click Lock is active
+              const blockMouseIfLocked = (e) => {
+                if (!window.__mvHoverLocked) return;
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                e.stopPropagation();
+              };
+              ['click', 'dblclick', 'auxclick', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'pointermove', 'mousemove', 'mouseover', 'mouseenter', 'contextmenu', 'wheel', 'touchstart'].forEach(ev => {
+                window.addEventListener(ev, blockMouseIfLocked, { capture: true, passive: false });
+              });
 
               window.addEventListener('keydown', (e) => {
                 const msg = matchShortcut(e);
@@ -248,17 +260,41 @@ public static class WebView2SharedEnvironment
         string script = $$"""
             (() => {
               const locked = {{(locked ? "true" : "false")}};
-              const id = '__mv_hover_lock_style__';
-              let el = document.getElementById(id);
+              window.__mvHoverLocked = locked;
+              const styleId = '__mv_hover_lock_style__';
+              const shieldId = '__mv_hover_lock_shield__';
+              let styleEl = document.getElementById(styleId);
+              let shieldEl = document.getElementById(shieldId);
               if (locked) {
-                if (!el) {
-                  el = document.createElement('style');
-                  el.id = id;
-                  document.head.appendChild(el);
+                if (!styleEl) {
+                  styleEl = document.createElement('style');
+                  styleEl.id = styleId;
+                  (document.head || document.documentElement).appendChild(styleEl);
                 }
-                el.textContent = 'html, body, * { pointer-events: none !important; cursor: default !important; }';
-              } else if (el) {
-                el.remove();
+                styleEl.textContent = `
+                  body, body * {
+                    pointer-events: none !important;
+                  }
+                  #__mv_hover_lock_shield__ {
+                    position: fixed !important;
+                    inset: 0 !important;
+                    width: 100vw !important;
+                    height: 100vh !important;
+                    z-index: 2147483647 !important;
+                    background: transparent !important;
+                    pointer-events: all !important;
+                    cursor: default !important;
+                    user-select: none !important;
+                  }
+                `;
+                if (!shieldEl) {
+                  shieldEl = document.createElement('div');
+                  shieldEl.id = shieldId;
+                  document.documentElement.appendChild(shieldEl);
+                }
+              } else {
+                if (styleEl) styleEl.remove();
+                if (shieldEl) shieldEl.remove();
               }
             })();
             """;

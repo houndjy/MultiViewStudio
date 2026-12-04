@@ -115,7 +115,7 @@ public sealed class MacMainWindow : Window
         statsBtn.Click += (_, _) => { _settings.ShowStatsOverlay = !_settings.ShowStatsOverlay; RefreshSlotFlags(); SaveAll(); };
         var cleanBtn = new Button { Content = "클린뷰" };
         cleanBtn.Click += (_, _) => { _settings.CleanView = !_settings.CleanView; RefreshSlotFlags(); SaveAll(); };
-        _hoverLockBtn = new Button { Content = _settings.HoverLock ? "🔒 잠금ON" : "🔒 잠금" };
+        _hoverLockBtn = new Button { Content = _settings.HoverLock ? "🔒 잠금 ON" : "🔓 잠금 OFF" };
         _hoverLockBtn.Click += (_, _) => ToggleHoverLock();
         var fullBtn = new Button { Content = "⛶ 전체" };
         fullBtn.Click += (_, _) => ToggleFullscreen();
@@ -204,7 +204,7 @@ public sealed class MacMainWindow : Window
             Orientation = Orientation.Horizontal,
             Spacing = 4,
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { _audioPill, muteBtn, statsBtn, cleanBtn, _hoverLockBtn, fullBtn, syncBtn, newWinBtn, pinBtn, _themeBtn }
+            Children = { _audioPill, muteBtn, _hoverLockBtn, statsBtn, cleanBtn, fullBtn, syncBtn, newWinBtn, pinBtn, _themeBtn }
         };
 
         var topGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
@@ -439,10 +439,12 @@ public sealed class MacMainWindow : Window
     private void ToggleHoverLock()
     {
         _settings.HoverLock = !_settings.HoverLock;
-        _hoverLockBtn.Content = _settings.HoverLock ? "🔒 잠금ON" : "🔒 잠금";
+        _hoverLockBtn.Content = _settings.HoverLock ? "🔒 잠금 ON" : "🔓 잠금 OFF";
+        _hoverLockBtn.Background = _settings.HoverLock ? Brush.Parse("#2563EB") : null;
+        _hoverLockBtn.Foreground = _settings.HoverLock ? Brushes.White : null;
         RefreshSlotFlags();
         SaveAll();
-        ShowToast(_settings.HoverLock ? "🔒 마우스 오버 잠금 ON (F10 해제)" : "🔓 마우스 오버 잠금 OFF");
+        ShowToast(_settings.HoverLock ? "🔒 마우스 오버/클릭 잠금 ON (F10 해제)" : "🔓 마우스 오버/클릭 잠금 OFF");
     }
 
     private void ToggleFullscreen()

@@ -71,8 +71,12 @@ public static class PresetService
                         for (int i = 0; i < p.Slots.Count; i++)
                         {
                             var s = p.Slots[i];
-                            if (!string.IsNullOrEmpty(s.SrtPassphrase))
-                                s.SrtPassphrase = SecretProtector.Unprotect(s.SrtPassphrase);
+                            // Keep SrtPassphrase DPAPI-protected at rest in memory; upgrade legacy plaintext on load
+                            if (!string.IsNullOrEmpty(s.SrtPassphrase) && !SecretProtector.IsProtected(s.SrtPassphrase))
+                            {
+                                s.SrtPassphrase = SecretProtector.Protect(s.SrtPassphrase);
+                                migrated = true;
+                            }
 
                             if (string.IsNullOrWhiteSpace(s.Name) || LegacyDefaultSlotNames.Contains(s.Name.Trim()))
                             {

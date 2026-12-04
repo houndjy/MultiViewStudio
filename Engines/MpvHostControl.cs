@@ -37,6 +37,8 @@ public sealed class MpvHostControl : HwndHost
 
     public bool IsMpvInitialized => _mpv != IntPtr.Zero;
     public IntPtr VideoHwnd => _hwnd;
+    public string SrtLastError => _srtBridge.LastError;
+    public bool IsSrtBridgeConnected => _srtBridge.IsConnected;
 
     protected override HandleRef BuildWindowCore(HandleRef hwndParent)
     {
@@ -178,48 +180,32 @@ public sealed class MpvHostControl : HwndHost
             if (settings != null) ApplySettings(settings);
             SetAudioState(!_isMuted, config.VolumeGain);
 
-            string targetUrl = BuildStreamUrl(config);
-            if (string.IsNullOrWhiteSpace(targetUrl))
+            string targetUrl;
+            if (config.Kind == SourceKind.Srt)
             {
-                Stop();
-                return;
-            }
-
-            // Route SRT through official Haivision srt-live-transmit bridge for exact RTT/Retrans/Loss telemetry
-            if (config.Kind == SourceKind.Srt && _srtBridge.TryStart(targetUrl))
-            {
+                // Always route SRT through in-process libsrt.dll bridge (passphrase never touches any CLI or external process)
+                if (!_srtBridge.TryStart(config))
+                {
+                    if (_mpv != IntPtr.Zero)
+                        try { LibMpvInterop.Command(_mpv, "stop"); } catch { }
+                    return;
+                }
                 targetUrl = _srtBridge.LocalUdpUrl;
+            }
+            else
+            {
+                targetUrl = config.Url?.Trim() ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(targetUrl))
+                {
+                    Stop();
+                    return;
+                }
             }
 
             LibMpvInterop.mpv_set_property_string(_mpv, "pause", "no");
             LibMpvInterop.Command(_mpv, "loadfile", targetUrl, "replace");
         }
         catch { }
-    }
-
-    private static string BuildStreamUrl(SlotConfig config)
-    {
-        var url = config.Url?.Trim() ?? string.Empty;
-        if (config.Kind != SourceKind.Srt || string.IsNullOrWhiteSpace(url))
-            return url;
-
-        // Append SRT query parameters if specified and not already present
-        var sep = url.Contains('?') ? "&" : "?";
-        if (config.SrtLatencyMs > 0 && !url.Contains("latency=", StringComparison.OrdinalIgnoreCase))
-        {
-            url += $"{sep}latency={config.SrtLatencyMs * 1000}";
-            sep = "&";
-        }
-        if (!string.IsNullOrWhiteSpace(config.SrtStreamId) && !url.Contains("streamid=", StringComparison.OrdinalIgnoreCase))
-        {
-            url += $"{sep}streamid={Uri.EscapeDataString(config.SrtStreamId)}";
-            sep = "&";
-        }
-        if (!string.IsNullOrWhiteSpace(config.SrtPassphrase) && !url.Contains("passphrase=", StringComparison.OrdinalIgnoreCase))
-        {
-            url += $"{sep}passphrase={Uri.EscapeDataString(config.SrtPassphrase)}";
-        }
-        return url;
     }
 
     public void Stop()
@@ -314,12 +300,15 @@ public sealed class MpvHostControl : HwndHost
             string stats;
             if (idle)
             {
-                stats = _srtBridge.HasLiveTelemetry ? _srtBridge.FormatStats() : "대기 중";
+                if (_pendingConfig?.Kind == SourceKind.Srt)
+                    stats = _srtBridge.FormatStats();
+                else
+                    stats = "대기 중";
             }
             else
             {
                 stats = $"{codec} | {w}x{h} | {fps:F1}fps | {mbps:F1} Mbps | Drop {drops}";
-                if (_pendingConfig?.Kind == SourceKind.Srt && _srtBridge.HasLiveTelemetry)
+                if (_pendingConfig?.Kind == SourceKind.Srt)
                     stats += $" | {_srtBridge.FormatStats()}";
             }
 
