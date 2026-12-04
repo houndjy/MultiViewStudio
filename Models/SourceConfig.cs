@@ -29,7 +29,7 @@ public enum LayoutMode
 public class SlotConfig
 {
     public int Index { get; set; }
-    public string Name { get; set; } = "빈 슬롯";
+    public string Name { get; set; } = "CH 1";
     public SourceKind Kind { get; set; } = SourceKind.Empty;
     public string PlatformLabel { get; set; } = "NONE";
     public string Url { get; set; } = string.Empty;

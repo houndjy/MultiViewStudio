@@ -45,6 +45,14 @@ public static class MacPresetService
         try { File.WriteAllText(SettingsPath, JsonSerializer.Serialize(s, JsonOpts)); } catch { }
     }
 
+    private static readonly HashSet<string> LegacyDefaultSlotNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CH 1 · YouTube", "CH 2 · Twitch", "CH 3 · SOOP",
+        "CH 4 · OMT (LAN)", "CH 5 · SRT Feed", "CH 6 · RTMP Feed",
+        "CH 7 · Kick", "CH 8 · X (Twitter)", "CH 8 · X",
+        "CH 9 · Local Video", "빈 슬롯"
+    };
+
     public static List<PresetProfile> LoadPresets()
     {
         try
@@ -54,7 +62,20 @@ public static class MacPresetService
                 var list = JsonSerializer.Deserialize<List<PresetProfile>>(File.ReadAllText(PresetsPath), JsonOpts);
                 if (list is { Count: > 0 })
                 {
-                    foreach (var p in list) p.EnsureNineSlots();
+                    bool migrated = false;
+                    foreach (var p in list)
+                    {
+                        p.EnsureNineSlots();
+                        for (int i = 0; i < p.Slots.Count; i++)
+                        {
+                            if (string.IsNullOrWhiteSpace(p.Slots[i].Name) || LegacyDefaultSlotNames.Contains(p.Slots[i].Name.Trim()))
+                            {
+                                p.Slots[i].Name = $"CH {i + 1}";
+                                migrated = true;
+                            }
+                        }
+                    }
+                    if (migrated) SavePresets(list);
                     return list;
                 }
             }

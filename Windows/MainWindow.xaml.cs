@@ -114,6 +114,7 @@ public partial class MainWindow : Window
         }
         UpdateStatusBar();
         ApplyLanguage();
+        ClockText.Text = DateTime.Now.ToString("HH:mm:ss");
         _perfTimer.Start();
         _clockTimer.Start();
 
@@ -162,6 +163,7 @@ public partial class MainWindow : Window
         _onAirElapsed = TimeSpan.Zero;
         TimerBtn.Content = "⏱ 00:00:00";
         TimerBtn.Style = (Style)FindResource("MvButtonStyle");
+        e.Handled = true;
     }
 
     private void ApplyLanguage()
@@ -171,12 +173,12 @@ public partial class MainWindow : Window
         BtnManagePresets.Content = L10n.T("관리", "Presets");
         BtnMuteAll.Content = L10n.T("음소거", "Mute");
         BtnStats.Content = L10n.T("통계", "Stats");
-        BtnClean.Content = L10n.T("클린뷰", "Clean");
+        BtnClean.Content = L10n.T("클린", "Clean");
         BtnFullscreen.Content = L10n.T("⛶ 전체", "⛶ Full");
         BtnSyncAll.Content = L10n.T("동기화", "Sync");
         BtnNewWin.Content = L10n.T("+ 창", "+ Win");
-        BtnPin.Content = L10n.T("📌 고정", "📌 Pin");
-        BtnSettings.Content = L10n.T("⚙ 설정", "⚙ Settings");
+        BtnPin.Content = "📌";
+        BtnSettings.Content = L10n.T("⚙ 설정", "⚙ Set");
         ClockPanel.Visibility = _settings.ShowClock ? Visibility.Visible : Visibility.Collapsed;
         UpdateToolbarVisuals();
     }
@@ -342,7 +344,7 @@ public partial class MainWindow : Window
         BtnFullscreen.Style = _isFullscreen ? active : normal;
         BtnPin.Style = _settings.AlwaysOnTop ? active : normal;
         ClockPanel.Visibility = _settings.ShowClock ? Visibility.Visible : Visibility.Collapsed;
-        BtnTheme.Content = _settings.IsDarkTheme ? "☀️ Light" : "🌙 Dark";
+        BtnTheme.Content = _settings.IsDarkTheme ? "☀️" : "🌙";
 
         UpdateAudioPill();
     }

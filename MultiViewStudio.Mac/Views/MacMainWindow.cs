@@ -25,6 +25,12 @@ public sealed class MacMainWindow : Window
     private readonly MacHttpControlServer _httpServer = new();
     private readonly MacSystemMonitorService _sysMon = new();
     private readonly DispatcherTimer _perfTimer;
+    private readonly DispatcherTimer _clockTimer;
+    private readonly TextBlock _clockText;
+    private readonly Button _timerBtn;
+    private bool _onAirTimerRunning;
+    private TimeSpan _onAirElapsed = TimeSpan.Zero;
+    private DateTime _onAirLastTickUtc;
 
     private readonly ComboBox _presetCombo;
     private readonly Border _audioPill;
@@ -132,30 +138,83 @@ public sealed class MacMainWindow : Window
         var leftBar = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 6,
+            Spacing = 5,
             VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
-                new Border { Width = 28, Height = 28, CornerRadius = new CornerRadius(6), Background = Brush.Parse("#2563EB"), Child = new TextBlock { Text = "MV", Foreground = Brushes.White, FontWeight = FontWeight.Bold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } },
-                new TextBlock { Text = "MultiView Studio", FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) },
+                new Border { Width = 26, Height = 26, CornerRadius = new CornerRadius(6), Background = Brush.Parse("#2563EB"), Child = new TextBlock { Text = "MV", Foreground = Brushes.White, FontWeight = FontWeight.Bold, FontSize = 11, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } },
+                new TextBlock { Text = "MultiView", FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0) },
                 _presetCombo, saveBtn, addPresetBtn, layoutBar
+            }
+        };
+
+        _clockText = new TextBlock
+        {
+            Text = DateTime.Now.ToString("HH:mm:ss"),
+            FontFamily = new FontFamily("Menlo, Consolas, monospace"),
+            FontSize = 12.5,
+            FontWeight = FontWeight.Bold,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        _timerBtn = new Button
+        {
+            Content = "⏱ 00:00:00",
+            FontFamily = new FontFamily("Menlo, Consolas, monospace"),
+            Padding = new Thickness(6, 2)
+        };
+        ToolTip.SetTip(_timerBtn, "좌클릭: 경과 타이머 시작/일시정지 | 우클릭: 00:00:00 리셋");
+        _timerBtn.Click += (_, _) =>
+        {
+            _onAirTimerRunning = !_onAirTimerRunning;
+            _onAirLastTickUtc = DateTime.UtcNow;
+            _timerBtn.Background = _onAirTimerRunning ? Brush.Parse("#2563EB") : null;
+            _timerBtn.Foreground = _onAirTimerRunning ? Brushes.White : null;
+        };
+        _timerBtn.PointerReleased += (_, e) =>
+        {
+            if (e.InitialPressMouseButton == MouseButton.Right)
+            {
+                _onAirTimerRunning = false;
+                _onAirElapsed = TimeSpan.Zero;
+                _timerBtn.Content = "⏱ 00:00:00";
+                _timerBtn.Background = null;
+                _timerBtn.Foreground = null;
+                e.Handled = true;
+            }
+        };
+        var clockPanel = new Border
+        {
+            BorderThickness = new Thickness(1),
+            BorderBrush = Brush.Parse("#475569"),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(8, 2),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { new TextBlock { Text = "🕒", VerticalAlignment = VerticalAlignment.Center }, _clockText, _timerBtn }
             }
         };
 
         var rightBar = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 5,
+            Spacing = 4,
             VerticalAlignment = VerticalAlignment.Center,
             Children = { _audioPill, muteBtn, statsBtn, cleanBtn, _hoverLockBtn, fullBtn, syncBtn, newWinBtn, pinBtn, _themeBtn }
         };
 
-        var topDock = new DockPanel { LastChildFill = false };
-        DockPanel.SetDock(leftBar, Dock.Left);
-        DockPanel.SetDock(rightBar, Dock.Right);
-        topDock.Children.Add(leftBar);
-        topDock.Children.Add(rightBar);
-        _topToolbar = new Border { Padding = new Thickness(10, 7), BorderThickness = new Thickness(0, 0, 0, 1), BorderBrush = Brush.Parse("#334155"), Child = topDock };
+        var topGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+        Grid.SetColumn(leftBar, 0);
+        Grid.SetColumn(clockPanel, 1);
+        Grid.SetColumn(rightBar, 2);
+        topGrid.Children.Add(leftBar);
+        topGrid.Children.Add(clockPanel);
+        topGrid.Children.Add(rightBar);
+        _topToolbar = new Border { Padding = new Thickness(8, 6), BorderThickness = new Thickness(0, 0, 0, 1), BorderBrush = Brush.Parse("#334155"), Child = topGrid };
 
         _gridContainer = new Grid { Margin = new Thickness(6) };
 
@@ -187,6 +246,19 @@ public sealed class MacMainWindow : Window
             _statusPerf.Text = $"CPU {c:F0}% | RAM {r:F2} GB | NET {n:F1} Mbps";
         };
 
+        _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        _clockTimer.Tick += (_, _) =>
+        {
+            _clockText.Text = DateTime.Now.ToString("HH:mm:ss");
+            if (_onAirTimerRunning)
+            {
+                var now = DateTime.UtcNow;
+                _onAirElapsed += now - _onAirLastTickUtc;
+                _onAirLastTickUtc = now;
+                _timerBtn.Content = $"⏱ {_onAirElapsed:hh\\:mm\\:ss}";
+            }
+        };
+
         KeyDown += Window_KeyDown;
         Opened += (_, _) =>
         {
@@ -196,9 +268,11 @@ public sealed class MacMainWindow : Window
             UpdateAudioPill();
             if (!_isSecondary && _settings.EnableHttpApi) StartHttpApi();
             _perfTimer.Start();
+            _clockTimer.Start();
         };
         Closed += (_, _) =>
         {
+            _clockTimer.Stop();
             _perfTimer.Stop();
             _httpServer.Dispose();
             foreach (var s in _slots) s.Dispose();

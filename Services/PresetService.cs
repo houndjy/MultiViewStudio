@@ -46,6 +46,14 @@ public static class PresetService
         catch { }
     }
 
+    private static readonly HashSet<string> LegacyDefaultSlotNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CH 1 · YouTube", "CH 2 · Twitch", "CH 3 · SOOP",
+        "CH 4 · OMT (LAN)", "CH 5 · SRT Feed", "CH 6 · RTMP Feed",
+        "CH 7 · Kick", "CH 8 · X (Twitter)", "CH 8 · X",
+        "CH 9 · Local Video", "빈 슬롯"
+    };
+
     public static List<PresetProfile> LoadPresets()
     {
         try
@@ -56,15 +64,24 @@ public static class PresetService
                 var list = JsonSerializer.Deserialize<List<PresetProfile>>(json, JsonOpts);
                 if (list is { Count: > 0 })
                 {
+                    bool migrated = false;
                     foreach (var p in list)
                     {
                         p.EnsureNineSlots();
-                        foreach (var s in p.Slots)
+                        for (int i = 0; i < p.Slots.Count; i++)
                         {
+                            var s = p.Slots[i];
                             if (!string.IsNullOrEmpty(s.SrtPassphrase))
                                 s.SrtPassphrase = SecretProtector.Unprotect(s.SrtPassphrase);
+
+                            if (string.IsNullOrWhiteSpace(s.Name) || LegacyDefaultSlotNames.Contains(s.Name.Trim()))
+                            {
+                                s.Name = $"CH {i + 1}";
+                                migrated = true;
+                            }
                         }
                     }
+                    if (migrated) SavePresets(list);
                     return list;
                 }
             }
