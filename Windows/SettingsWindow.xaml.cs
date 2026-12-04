@@ -35,7 +35,10 @@ public partial class SettingsWindow : Window
             EnableFreezeAlert = current.EnableFreezeAlert,
             ShowVuMeters = current.ShowVuMeters,
             EnableHttpApi = current.EnableHttpApi,
-            HttpApiPort = current.HttpApiPort
+            HttpApiPort = current.HttpApiPort,
+            HttpApiKey = current.HttpApiKey,
+            UseInPrivateWebMode = current.UseInPrivateWebMode,
+            ClearWebSessionOnExit = current.ClearWebSessionOnExit
         };
 
         var devices = AudioDeviceService.GetOutputDevices();
@@ -66,6 +69,9 @@ public partial class SettingsWindow : Window
 
         HttpApiCheck.IsChecked = Settings.EnableHttpApi;
         HttpPortInput.Text = Settings.HttpApiPort.ToString();
+        HttpApiKeyInput.Text = Settings.HttpApiKey;
+        InPrivateCheck.IsChecked = Settings.UseInPrivateWebMode;
+        ClearOnExitCheck.IsChecked = Settings.ClearWebSessionOnExit;
     }
 
     private void OpenLoginWindow_Click(object sender, RoutedEventArgs e)
@@ -113,6 +119,9 @@ public partial class SettingsWindow : Window
 
         Settings.EnableHttpApi = HttpApiCheck.IsChecked == true;
         Settings.HttpApiPort = int.TryParse(HttpPortInput.Text, out int port) && port is >= 1024 and <= 65535 ? port : 8090;
+        Settings.HttpApiKey = HttpApiKeyInput.Text.Trim();
+        Settings.UseInPrivateWebMode = InPrivateCheck.IsChecked == true;
+        Settings.ClearWebSessionOnExit = ClearOnExitCheck.IsChecked == true;
 
         DialogResult = true;
     }

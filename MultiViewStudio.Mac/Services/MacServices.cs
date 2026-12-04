@@ -147,7 +147,18 @@ public sealed class MacHttpControlServer : IDisposable
                 using var reader = new StreamReader(stream, Encoding.UTF8, false, 1024, true);
                 var reqLine = await reader.ReadLineAsync();
                 if (string.IsNullOrWhiteSpace(reqLine)) return;
-                while (!string.IsNullOrEmpty(await reader.ReadLineAsync())) { }
+                bool hasOrigin = false;
+                string? hLine;
+                while (!string.IsNullOrEmpty(hLine = await reader.ReadLineAsync()))
+                {
+                    if (hLine.StartsWith("Origin:", StringComparison.OrdinalIgnoreCase)) hasOrigin = true;
+                }
+                if (hasOrigin)
+                {
+                    var forbid = Encoding.ASCII.GetBytes("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    await stream.WriteAsync(forbid);
+                    return;
+                }
 
                 var parts = reqLine.Split(' ');
                 if (parts.Length < 2) return;
@@ -177,7 +188,7 @@ public sealed class MacHttpControlServer : IDisposable
                 else { code = 404; res = new { ok = false }; }
 
                 var body = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(res));
-                var hdr = Encoding.ASCII.GetBytes($"HTTP/1.1 {code} OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
+                var hdr = Encoding.ASCII.GetBytes($"HTTP/1.1 {code} OK\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
                 await stream.WriteAsync(hdr);
                 await stream.WriteAsync(body);
             }

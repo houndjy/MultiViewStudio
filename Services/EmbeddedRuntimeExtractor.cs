@@ -37,7 +37,20 @@ public static class EmbeddedRuntimeExtractor
     }
 
     public static string WebView2RuntimeDir => Path.Combine(AppDataRoot, "WebView2Runtime");
-    public static string WebView2UserDataDir => Path.Combine(AppDataRoot, "WebView2Profile");
+
+    // Isolate browser session profile strictly under OS LocalAppData so copying the portable EXE folder never leaks login sessions
+    public static string WebView2UserDataDir
+    {
+        get
+        {
+            var dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "MultiViewStudio",
+                "WebView2Profile");
+            Directory.CreateDirectory(dir);
+            return dir;
+        }
+    }
 
     public static string BundledCabPath => Path.Combine(AppContext.BaseDirectory, "WebView2FixedRuntime.cab");
 

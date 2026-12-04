@@ -288,8 +288,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         {
             if (!_webInitialized)
             {
-                var env = await WebView2SharedEnvironment.GetOrCreateAsync(_settings.PreferEmbeddedWebView2);
-                await WebPlayer.EnsureCoreWebView2Async(env);
+                await WebView2SharedEnvironment.EnsureInitializedAsync(WebPlayer, _settings.PreferEmbeddedWebView2, _settings.UseInPrivateWebMode);
                 WebPlayer.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
                 WebView2SharedEnvironment.ApplySecuritySettings(WebPlayer.CoreWebView2);
 

@@ -17,8 +17,24 @@ public static class WebView2SharedEnvironment
         {
             core.Settings.IsPasswordAutosaveEnabled = false;
             core.Settings.IsGeneralAutofillEnabled = false;
+            core.Settings.AreDevToolsEnabled = false;
         }
         catch { }
+    }
+
+    public static async Task EnsureInitializedAsync(WebView2 webView, bool preferEmbedded, bool inPrivate)
+    {
+        var env = await GetOrCreateAsync(preferEmbedded);
+        if (inPrivate)
+        {
+            var opts = env.CreateCoreWebView2ControllerOptions();
+            opts.IsInPrivateModeEnabled = true;
+            await webView.EnsureCoreWebView2Async(env, opts);
+        }
+        else
+        {
+            await webView.EnsureCoreWebView2Async(env);
+        }
     }
 
     public static async Task<bool> ClearAllWebSessionDataAsync()

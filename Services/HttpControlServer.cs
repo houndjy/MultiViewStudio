@@ -13,6 +13,7 @@ public sealed class HttpControlServer : IDisposable
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
     private int _port;
+    private string _apiKey = string.Empty;
 
     public bool IsRunning { get; private set; }
     public int Port => _port;
@@ -24,10 +25,11 @@ public sealed class HttpControlServer : IDisposable
     public Action<string>? OnLoadPreset;
     public Action? OnSyncAll;
 
-    public bool Start(int port)
+    public bool Start(int port, string? apiKey = null)
     {
         Stop();
         _port = port;
+        _apiKey = apiKey?.Trim() ?? string.Empty;
         try
         {
             _listener = new TcpListener(IPAddress.Loopback, port);
@@ -83,9 +85,17 @@ public sealed class HttpControlServer : IDisposable
                 var requestLine = await reader.ReadLineAsync();
                 if (string.IsNullOrWhiteSpace(requestLine)) return;
 
-                // Drain headers
+                // Read headers (check optional X-Api-Key and reject browser cross-origin calls)
                 string? headerLine;
-                while (!string.IsNullOrEmpty(headerLine = await reader.ReadLineAsync())) { }
+                string? providedKey = null;
+                bool hasBrowserOrigin = false;
+                while (!string.IsNullOrEmpty(headerLine = await reader.ReadLineAsync()))
+                {
+                    if (headerLine.StartsWith("Origin:", StringComparison.OrdinalIgnoreCase))
+                        hasBrowserOrigin = true;
+                    else if (headerLine.StartsWith("X-Api-Key:", StringComparison.OrdinalIgnoreCase))
+                        providedKey = headerLine["X-Api-Key:".Length..].Trim();
+                }
 
                 var parts = requestLine.Split(' ');
                 if (parts.Length < 2) return;
@@ -94,12 +104,25 @@ public sealed class HttpControlServer : IDisposable
                 var qIdx = rawTarget.IndexOf('?');
                 var path = (qIdx >= 0 ? rawTarget[..qIdx] : rawTarget).TrimEnd('/').ToLowerInvariant();
                 var query = qIdx >= 0 ? HttpUtility.ParseQueryString(rawTarget[(qIdx + 1)..]) : null;
+                if (string.IsNullOrEmpty(providedKey)) providedKey = query?["key"];
 
                 int statusCode = 200;
                 string statusText = "OK";
                 object responseObj = new { ok = true };
 
-                if (path == "/api/status")
+                if (hasBrowserOrigin)
+                {
+                    statusCode = 403;
+                    statusText = "Forbidden";
+                    responseObj = new { ok = false, error = "Cross-origin browser requests are blocked" };
+                }
+                else if (!string.IsNullOrEmpty(_apiKey) && !string.Equals(providedKey, _apiKey, StringComparison.Ordinal))
+                {
+                    statusCode = 401;
+                    statusText = "Unauthorized";
+                    responseObj = new { ok = false, error = "Invalid or missing X-Api-Key" };
+                }
+                else if (path == "/api/status")
                 {
                     responseObj = OnGetStatus?.Invoke() ?? new { ok = true };
                 }
@@ -159,7 +182,6 @@ public sealed class HttpControlServer : IDisposable
                 var bodyBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(responseObj));
                 var header = $"HTTP/1.1 {statusCode} {statusText}\r\n" +
                              "Content-Type: application/json; charset=utf-8\r\n" +
-                             "Access-Control-Allow-Origin: *\r\n" +
                              $"Content-Length: {bodyBytes.Length}\r\n" +
                              "Connection: close\r\n\r\n";
                 var headerBytes = Encoding.ASCII.GetBytes(header);

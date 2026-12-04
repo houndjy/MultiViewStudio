@@ -33,4 +33,9 @@ public class AppSettings
     // External Control API (Stream Deck / Companion)
     public bool EnableHttpApi { get; set; } = true;
     public int HttpApiPort { get; set; } = 8090;
+    public string HttpApiKey { get; set; } = string.Empty;
+
+    // Web Session Security
+    public bool UseInPrivateWebMode { get; set; } = false;
+    public bool ClearWebSessionOnExit { get; set; } = false;
 }

@@ -22,7 +22,10 @@ public static class PresetService
             if (File.Exists(SettingsPath))
             {
                 var json = File.ReadAllText(SettingsPath);
-                return JsonSerializer.Deserialize<AppSettings>(json, JsonOpts) ?? new AppSettings();
+                var s = JsonSerializer.Deserialize<AppSettings>(json, JsonOpts) ?? new AppSettings();
+                if (!string.IsNullOrEmpty(s.HttpApiKey))
+                    s.HttpApiKey = SecretProtector.Unprotect(s.HttpApiKey);
+                return s;
             }
         }
         catch { }
@@ -34,7 +37,11 @@ public static class PresetService
         try
         {
             Directory.CreateDirectory(EmbeddedRuntimeExtractor.AppDataRoot);
+            var origKey = settings.HttpApiKey;
+            if (!string.IsNullOrEmpty(origKey))
+                settings.HttpApiKey = SecretProtector.Protect(origKey);
             File.WriteAllText(SettingsPath, JsonSerializer.Serialize(settings, JsonOpts));
+            settings.HttpApiKey = origKey;
         }
         catch { }
     }

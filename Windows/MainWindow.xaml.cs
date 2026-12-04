@@ -96,11 +96,15 @@ public partial class MainWindow : Window
         _perfTimer.Start();
     }
 
-    private void MainWindow_Closed(object? sender, EventArgs e)
+    private async void MainWindow_Closed(object? sender, EventArgs e)
     {
         _perfTimer.Stop();
         _hotkeyService.Dispose();
         _httpServer.Dispose();
+        if (!_isSecondary && _settings.ClearWebSessionOnExit)
+        {
+            try { await Engines.WebView2SharedEnvironment.ClearAllWebSessionDataAsync(); } catch { }
+        }
         foreach (var ctrl in _slotControls) ctrl.Dispose();
         SaveState();
     }
@@ -124,7 +128,7 @@ public partial class MainWindow : Window
             if (found != null) SelectPreset(found);
         });
 
-        if (_settings.EnableHttpApi) _httpServer.Start(_settings.HttpApiPort);
+        if (_settings.EnableHttpApi) _httpServer.Start(_settings.HttpApiPort, _settings.HttpApiKey);
         else _httpServer.Stop();
     }
 
