@@ -242,8 +242,7 @@ public partial class MainWindow : Window
     {
         LayoutMode.Grid2x2 => LayoutMode.Grid2x2,
         LayoutMode.Grid3x3 => LayoutMode.Grid3x3,
-        LayoutMode.Top2Bottom4 => LayoutMode.Top2Bottom4,
-        LayoutMode.Main1Plus5 or LayoutMode.Main1Plus7 => LayoutMode.Top2Bottom4,
+        LayoutMode.Top2Bottom5 or LayoutMode.Top2Bottom4 or LayoutMode.Main1Plus5 or LayoutMode.Main1Plus7 => LayoutMode.Top2Bottom5,
         _ => LayoutMode.Grid2x2
     };
 
@@ -251,7 +250,7 @@ public partial class MainWindow : Window
     {
         LayoutMode.Grid2x2 => 4,
         LayoutMode.Grid3x3 => 9,
-        LayoutMode.Top2Bottom4 => 6,
+        LayoutMode.Top2Bottom5 => 7,
         _ => 9
     };
 
@@ -290,19 +289,20 @@ public partial class MainWindow : Window
                 for (int i = 0; i < 9; i++) PlaceSlot(i, i / 3, i % 3);
                 break;
 
-            case LayoutMode.Top2Bottom4:
-                // Top row (2* height): 2 large slots; Bottom row (1* height): 4 small slots
+            case LayoutMode.Top2Bottom5:
+                // Top row (5* height): 2 large slots; Bottom row (2* height): 5 small ~16:9 slots (10-column LCM grid)
+                MultiviewGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(5, GridUnitType.Star) });
                 MultiviewGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(2, GridUnitType.Star) });
-                MultiviewGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-                for (int c = 0; c < 4; c++)
+                for (int c = 0; c < 10; c++)
                     MultiviewGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-                PlaceSlot(0, 0, 0, rowSpan: 1, colSpan: 2);
-                PlaceSlot(1, 0, 2, rowSpan: 1, colSpan: 2);
-                PlaceSlot(2, 1, 0);
-                PlaceSlot(3, 1, 1);
-                PlaceSlot(4, 1, 2);
-                PlaceSlot(5, 1, 3);
+                PlaceSlot(0, 0, 0, rowSpan: 1, colSpan: 5);
+                PlaceSlot(1, 0, 5, rowSpan: 1, colSpan: 5);
+                PlaceSlot(2, 1, 0, rowSpan: 1, colSpan: 2);
+                PlaceSlot(3, 1, 2, rowSpan: 1, colSpan: 2);
+                PlaceSlot(4, 1, 4, rowSpan: 1, colSpan: 2);
+                PlaceSlot(5, 1, 6, rowSpan: 1, colSpan: 2);
+                PlaceSlot(6, 1, 8, rowSpan: 1, colSpan: 2);
                 break;
         }
 
@@ -335,7 +335,7 @@ public partial class MainWindow : Window
 
         BtnLayout2x2.Style = (_maximizedSlotIndex == null && _layout == LayoutMode.Grid2x2) ? active : normal;
         BtnLayout3x3.Style = (_maximizedSlotIndex == null && _layout == LayoutMode.Grid3x3) ? active : normal;
-        BtnLayout2p4.Style = (_maximizedSlotIndex == null && _layout == LayoutMode.Top2Bottom4) ? active : normal;
+        BtnLayout2p5.Style = (_maximizedSlotIndex == null && _layout == LayoutMode.Top2Bottom5) ? active : normal;
 
         BtnStats.Style = _settings.ShowStatsOverlay ? active : normal;
         BtnClean.Style = _settings.CleanView ? active : normal;

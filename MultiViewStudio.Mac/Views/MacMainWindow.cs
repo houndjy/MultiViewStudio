@@ -99,7 +99,7 @@ public sealed class MacMainWindow : Window
         };
 
         var layoutBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3 };
-        foreach (var (lbl, mode) in new[] { ("2×2", LayoutMode.Grid2x2), ("3×3", LayoutMode.Grid3x3), ("2+4", LayoutMode.Top2Bottom4) })
+        foreach (var (lbl, mode) in new[] { ("2×2", LayoutMode.Grid2x2), ("3×3", LayoutMode.Grid3x3), ("2+5", LayoutMode.Top2Bottom5) })
         {
             var b = new Button { Content = lbl, Padding = new Thickness(8, 4) };
             b.Click += (_, _) => SetLayout(mode);
@@ -319,7 +319,7 @@ public sealed class MacMainWindow : Window
     {
         LayoutMode.Grid2x2 => LayoutMode.Grid2x2,
         LayoutMode.Grid3x3 => LayoutMode.Grid3x3,
-        LayoutMode.Top2Bottom4 or LayoutMode.Main1Plus5 or LayoutMode.Main1Plus7 => LayoutMode.Top2Bottom4,
+        LayoutMode.Top2Bottom5 or LayoutMode.Top2Bottom4 or LayoutMode.Main1Plus5 or LayoutMode.Main1Plus7 => LayoutMode.Top2Bottom5,
         _ => LayoutMode.Grid2x2
     };
 
@@ -344,12 +344,12 @@ public sealed class MacMainWindow : Window
                 AddTracks(2, 2); for (int i = 0; i < 4; i++) Place(i, i / 2, i % 2); break;
             case LayoutMode.Grid3x3:
                 AddTracks(3, 3); for (int i = 0; i < 9; i++) Place(i, i / 3, i % 3); break;
-            case LayoutMode.Top2Bottom4:
+            case LayoutMode.Top2Bottom5:
+                _gridContainer.RowDefinitions.Add(new RowDefinition(5, GridUnitType.Star));
                 _gridContainer.RowDefinitions.Add(new RowDefinition(2, GridUnitType.Star));
-                _gridContainer.RowDefinitions.Add(new RowDefinition(1, GridUnitType.Star));
-                for (int c = 0; c < 4; c++) _gridContainer.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
-                Place(0, 0, 0, 1, 2); Place(1, 0, 2, 1, 2);
-                Place(2, 1, 0); Place(3, 1, 1); Place(4, 1, 2); Place(5, 1, 3);
+                for (int c = 0; c < 10; c++) _gridContainer.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star));
+                Place(0, 0, 0, 1, 5); Place(1, 0, 5, 1, 5);
+                Place(2, 1, 0, 1, 2); Place(3, 1, 2, 1, 2); Place(4, 1, 4, 1, 2); Place(5, 1, 6, 1, 2); Place(6, 1, 8, 1, 2);
                 break;
         }
     }

@@ -22,7 +22,7 @@
   * Play/Pause, seek bar, loop, **A–B segment loop**, **Auto-Next** playlist advance, and playback speed (`0.5x`–`2.0x`)
 
 ### Layout, UI & Workflow
-* **3 Broadcast Layouts**: `2×2` (4 ch), `3×3` (9 ch), and **`2+4`** (2 large top feeds + 4 small bottom feeds)
+* **3 Broadcast Layouts**: `2×2` (4 ch), `3×3` (9 ch), and **`2+5`** (2 large top feeds + 5 small ~16:9 bottom feeds)
 * **Light & Dark Themes** + **Korean / English UI Switcher** + **Live Digital Clock & On-Air Elapsed Timer**
 * **Monitoring & Alerts**:
   * Detailed stats overlay (`F9`): Codec, Resolution, FPS, Bitrate, Dropped Frames, plus SRT RTT / Retrans % / Packet Loss
@@ -48,7 +48,7 @@
   * `POST /api/audio/solo/{1-9}` — Solo channel audio
   * `POST /api/audio/toggle/{1-9}` — Toggle multi-listen channel
   * `POST /api/audio/mute` — Mute all channels
-  * `POST /api/layout/{2x2|3x3|2+4}` — Switch grid layout
+  * `POST /api/layout/{2x2|3x3|2+5}` — Switch grid layout
   * `POST /api/preset/load?name={PresetName}` — Load preset
   * `POST /api/sync` — Sync all live streams
   * `GET  /api/status` — Current multiview state (JSON)
@@ -93,6 +93,10 @@ Download the latest release from [GitHub Releases](https://github.com/houndjy/Mu
   brew install mpv
   ```
 
+### iPhone & iPad (`MultiViewStudio-iOS-Unsigned.ipa`) — Personal / Internal Sideload
+* Native SwiftUI Universal iOS 16+ / iPadOS app with Web streaming (`WKWebView` + one-click Crop `✂`), **SRT / RTMP** (VideoToolbox via `MobileVLCKit`), **HLS**, **Local Video**, `2×2` / `3×3` / `2+5` / `1+2` layouts, Touch Lock, Live Clock & Timer, and **Desktop Preset JSON Import/Export**.
+* Unsigned `.ipa` for personal/internal installation via **Sideloadly** (Windows/macOS) or **AltStore / SideStore** using your own Apple ID (or sign directly in Xcode on macOS).
+
 ---
 
 ## 한국어 안내 (Korean)
@@ -110,7 +114,7 @@ Download the latest release from [GitHub Releases](https://github.com/houndjy/Mu
     * **SRT / RTMP**: 하드웨어 가속 재생, 자동 재접속(재시도 횟수 표시), **정확한 SRT RTT(ms)·재전송률(%)·패킷 손실** 실시간 통계 표시
   * **로컬 영상 파일**: 감시 폴더 드롭다운 선택 + 탐색기 드래그 앤 드롭, 재생/일시정지, 탐색 슬라이더, 반복(Loop), **A–B 구간 반복**, **자동 다음 곡(Auto-Next)**, 배속(`0.5x`~`2.0x`)
 * **레이아웃, 테마, 모니터링 & 알림**
-  * **`2×2`** (4채널), **`3×3`** (9채널), **`2+4`** (상단 빅 2개 + 하단 스몰 4개)
+  * **`2×2`** (4채널), **`3×3`** (9채널), **`2+5`** (상단 빅 2개 + 하단 스몰 5개, 7채널)
   * **Light / Dark 모드** + **한국어 / English UI 전환** + **실시간 디지털 시계 & 클릭형 On-Air 경과 타이머**
   * **상세 통계 오버레이(`F9`)**: 코덱 / 해상도 / 프레임레이트(FPS) / 비트레이트 / 드롭 프레임 + SRT RTT·재전송률·패킷 손실
   * **전체 블랙 감지 및 실제 시간 로그**: 화면 전체 블랙 지속 시 실제 시각(시작/종료/지속시간)을 일별 로그 파일에 자동 기록
@@ -135,3 +139,4 @@ Download the latest release from [GitHub Releases](https://github.com/houndjy/Mu
   xattr -cr MultiViewStudio.app
   ```
   *(SRT/RTMP 재생 시 `brew install mpv` 추가 설치 권장)*
+* **iPhone / iPad (`MultiViewStudio-iOS-Unsigned.ipa`, 개인·내부용)**: Windows/macOS에서 **Sideloadly** 또는 **AltStore / SideStore**에 본인 Apple ID로 서명하여 설치할 수 있습니다. *(유튜브·트위치·SOOP 웹 크롭, SRT/RTMP VideoToolbox, HLS, 로컬 영상, 데스크톱 프리셋 JSON 가져오기 지원)*

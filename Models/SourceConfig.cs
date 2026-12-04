@@ -19,8 +19,9 @@ public enum LayoutMode
 {
     Grid2x2,
     Grid3x3,
-    Top2Bottom4,
+    Top2Bottom5,
     // Legacy values retained only for safe deserialization of older presets/settings
+    Top2Bottom4,
     Grid1x1,
     Main1Plus5,
     Main1Plus7

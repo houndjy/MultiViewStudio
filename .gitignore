@@ -18,6 +18,12 @@ MultiViewStudio.Mac/pub_x64/
 MultiViewStudio_Data/
 
 # Large binary archives & executables (distributed via GitHub Releases)
+MultiViewStudio.iOS/Frameworks/
+MultiViewStudio.iOS/build/
+MultiViewStudio.iOS/Payload/
+MultiViewStudio.iOS/Resources/Assets.xcassets/
+*.xcodeproj/
+*.ipa
 *.exe
 *.dll
 *.dylib

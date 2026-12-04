@@ -67,6 +67,16 @@ public static class PresetService
                     bool migrated = false;
                     foreach (var p in list)
                     {
+                        if (p.Layout == LayoutMode.Top2Bottom4)
+                        {
+                            p.Layout = LayoutMode.Top2Bottom5;
+                            migrated = true;
+                        }
+                        if (p.Name == "빅2 + 스몰4 관제 (2+4)")
+                        {
+                            p.Name = "빅2 + 스몰5 관제 (2+5)";
+                            migrated = true;
+                        }
                         p.EnsureNineSlots();
                         for (int i = 0; i < p.Slots.Count; i++)
                         {
@@ -85,6 +95,18 @@ public static class PresetService
                             }
                         }
                     }
+
+                    // Reorder untouched legacy default presets from [3x3, 2x2, 2+4] to [2x2, 3x3, 2+5]
+                    if (list.Count >= 2 &&
+                        list[0].Name == "기본 멀티뷰 (3x3)" && list[0].Layout == LayoutMode.Grid3x3 &&
+                        list[1].Name == "웹 플랫폼 관제 (2x2)" && list[1].Layout == LayoutMode.Grid2x2)
+                    {
+                        (list[0], list[1]) = (list[1], list[0]);
+                        list[0].Name = "기본 멀티뷰 (2x2)";
+                        list[1].Name = "멀티뷰 관제 (3x3)";
+                        migrated = true;
+                    }
+
                     if (migrated) SavePresets(list);
                     return list;
                 }

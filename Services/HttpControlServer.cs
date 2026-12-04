@@ -154,8 +154,8 @@ public sealed class HttpControlServer : IDisposable
                     {
                         "2x2" => LayoutMode.Grid2x2,
                         "3x3" => LayoutMode.Grid3x3,
-                        "2+4" or "2plus4" or "top2bottom4" => LayoutMode.Top2Bottom4,
-                        _ => LayoutMode.Grid3x3
+                        "2+5" or "2plus5" or "top2bottom5" or "2+4" or "2plus4" or "top2bottom4" => LayoutMode.Top2Bottom5,
+                        _ => LayoutMode.Grid2x2
                     };
                     OnSetLayout?.Invoke(mode);
                     responseObj = new { ok = true, layout = mode.ToString() };

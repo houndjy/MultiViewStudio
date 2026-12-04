@@ -9,7 +9,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>MultiViewStudio</AssemblyName>
     <RootNamespace>MultiViewStudio</RootNamespace>
-    <Version>1.0.7</Version>
+    <Version>1.0.8</Version>
     <Company>MultiView Studio</Company>
     <Product>MultiView Studio (3x3 Broadcast Multiviewer)</Product>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
@@ -23,7 +23,7 @@
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
-    <DefaultItemExcludes>$(DefaultItemExcludes);MultiViewStudio.Mac\**;MultiViewStudio\**;dist\**;dist_stage\**;.tools\**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);MultiViewStudio.Mac\**;MultiViewStudio.iOS\**;MultiViewStudio\**;dist\**;dist_stage\**;.tools\**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>

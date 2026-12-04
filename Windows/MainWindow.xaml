@@ -39,12 +39,12 @@
           <Button x:Name="BtnSavePreset" Content="저장" Style="{StaticResource MvButtonStyle}" Padding="7,3" Margin="0,0,3,0" ToolTip="현재 구성 프리셋 저장" Click="SavePreset_Click" />
           <Button x:Name="BtnManagePresets" Content="관리" Style="{StaticResource MvButtonStyle}" Padding="7,3" Margin="0,0,6,0" ToolTip="프리셋 추가 / 복제 / 삭제 / JSON 내보내기" Click="ManagePresets_Click" />
 
-          <!-- Layout Switcher (3 modes only: 2x2, 3x3, Top2+Bottom4) -->
+          <!-- Layout Switcher (3 modes only: 2x2, 3x3, Top2+Bottom5) -->
           <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="2">
             <StackPanel Orientation="Horizontal">
               <Button x:Name="BtnLayout2x2" Content="2×2" Style="{StaticResource MvButtonStyle}" BorderThickness="0" Padding="7,3" Click="LayoutBtn_Click" Tag="Grid2x2" />
               <Button x:Name="BtnLayout3x3" Content="3×3" Style="{StaticResource MvButtonStyle}" BorderThickness="0" Padding="7,3" Click="LayoutBtn_Click" Tag="Grid3x3" />
-              <Button x:Name="BtnLayout2p4" Content="2+4" Style="{StaticResource MvButtonStyle}" BorderThickness="0" Padding="7,3" ToolTip="상단 빅 2 + 하단 스몰 4 (6채널)" Click="LayoutBtn_Click" Tag="Top2Bottom4" />
+              <Button x:Name="BtnLayout2p5" Content="2+5" Style="{StaticResource MvButtonStyle}" BorderThickness="0" Padding="7,3" ToolTip="상단 빅 2 + 하단 스몰 5 (7채널)" Click="LayoutBtn_Click" Tag="Top2Bottom5" />
             </StackPanel>
           </Border>
         </StackPanel>

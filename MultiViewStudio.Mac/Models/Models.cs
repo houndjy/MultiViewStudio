@@ -6,7 +6,7 @@ namespace MultiViewStudio.Mac.Models;
 public enum SourceKind { Empty, Web, Omt, Srt, Rtmp, Local }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
-public enum LayoutMode { Grid2x2, Grid3x3, Top2Bottom4, Grid1x1, Main1Plus5, Main1Plus7 }
+public enum LayoutMode { Grid2x2, Grid3x3, Top2Bottom5, Top2Bottom4, Grid1x1, Main1Plus5, Main1Plus7 }
 
 public class SlotConfig
 {
@@ -48,8 +48,8 @@ public class AppSettings
 {
     public string Language { get; set; } = "ko";
     public bool IsDarkTheme { get; set; } = true;
-    public LayoutMode LastLayout { get; set; } = LayoutMode.Grid3x3;
-    public string LastPresetName { get; set; } = "기본 멀티뷰 (3x3)";
+    public LayoutMode LastLayout { get; set; } = LayoutMode.Grid2x2;
+    public string LastPresetName { get; set; } = "기본 멀티뷰 (2x2)";
     public bool ShowStatsOverlay { get; set; } = true;
     public bool CleanView { get; set; } = false;
     public bool HoverLock { get; set; } = false;
@@ -63,8 +63,8 @@ public class AppSettings
 
 public class PresetProfile
 {
-    public string Name { get; set; } = "기본 멀티뷰 (3x3)";
-    public LayoutMode Layout { get; set; } = LayoutMode.Grid3x3;
+    public string Name { get; set; } = "기본 멀티뷰 (2x2)";
+    public LayoutMode Layout { get; set; } = LayoutMode.Grid2x2;
     public List<SlotConfig> Slots { get; set; } = new();
 
     public static List<PresetProfile> CreateDefaults()
@@ -85,9 +85,9 @@ public class PresetProfile
 
         return new List<PresetProfile>
         {
-            new() { Name = "기본 멀티뷰 (3x3)", Layout = LayoutMode.Grid3x3, Slots = baseSlots.Select(s => s.Clone()).ToList() },
-            new() { Name = "웹 플랫폼 관제 (2x2)", Layout = LayoutMode.Grid2x2, Slots = baseSlots.Select(s => s.Clone()).ToList() },
-            new() { Name = "빅2 + 스몰4 관제 (2+4)", Layout = LayoutMode.Top2Bottom4, Slots = baseSlots.Select(s => s.Clone()).ToList() }
+            new() { Name = "기본 멀티뷰 (2x2)", Layout = LayoutMode.Grid2x2, Slots = baseSlots.Select(s => s.Clone()).ToList() },
+            new() { Name = "멀티뷰 관제 (3x3)", Layout = LayoutMode.Grid3x3, Slots = baseSlots.Select(s => s.Clone()).ToList() },
+            new() { Name = "빅2 + 스몰5 관제 (2+5)", Layout = LayoutMode.Top2Bottom5, Slots = baseSlots.Select(s => s.Clone()).ToList() }
         };
     }
 

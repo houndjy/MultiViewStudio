@@ -2,8 +2,8 @@ namespace MultiViewStudio.Models;
 
 public class PresetProfile
 {
-    public string Name { get; set; } = "기본 멀티뷰 (3x3)";
-    public LayoutMode Layout { get; set; } = LayoutMode.Grid3x3;
+    public string Name { get; set; } = "기본 멀티뷰 (2x2)";
+    public LayoutMode Layout { get; set; } = LayoutMode.Grid2x2;
     public List<SlotConfig> Slots { get; set; } = new();
 
     public static List<PresetProfile> CreateDefaults()
@@ -25,20 +25,20 @@ public class PresetProfile
         {
             new()
             {
-                Name = "기본 멀티뷰 (3x3)",
-                Layout = LayoutMode.Grid3x3,
-                Slots = baseSlots.Select(s => s.Clone()).ToList()
-            },
-            new()
-            {
-                Name = "웹 플랫폼 관제 (2x2)",
+                Name = "기본 멀티뷰 (2x2)",
                 Layout = LayoutMode.Grid2x2,
                 Slots = baseSlots.Select(s => s.Clone()).ToList()
             },
             new()
             {
-                Name = "빅2 + 스몰4 관제 (2+4)",
-                Layout = LayoutMode.Top2Bottom4,
+                Name = "멀티뷰 관제 (3x3)",
+                Layout = LayoutMode.Grid3x3,
+                Slots = baseSlots.Select(s => s.Clone()).ToList()
+            },
+            new()
+            {
+                Name = "빅2 + 스몰5 관제 (2+5)",
+                Layout = LayoutMode.Top2Bottom5,
                 Slots = baseSlots.Select(s => s.Clone()).ToList()
             }
         };

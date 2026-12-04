@@ -5,8 +5,8 @@ public class AppSettings
     // Appearance & Window
     public string Language { get; set; } = "ko"; // "ko" or "en"
     public bool IsDarkTheme { get; set; } = true;
-    public LayoutMode LastLayout { get; set; } = LayoutMode.Grid3x3;
-    public string LastPresetName { get; set; } = "기본 멀티뷰 (3x3)";
+    public LayoutMode LastLayout { get; set; } = LayoutMode.Grid2x2;
+    public string LastPresetName { get; set; } = "기본 멀티뷰 (2x2)";
     public bool ShowStatsOverlay { get; set; } = true;
     public bool CleanView { get; set; } = false;
     public bool HoverLock { get; set; } = false;

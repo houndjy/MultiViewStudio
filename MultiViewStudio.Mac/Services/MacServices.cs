@@ -65,6 +65,8 @@ public static class MacPresetService
                     bool migrated = false;
                     foreach (var p in list)
                     {
+                        if (p.Layout == LayoutMode.Top2Bottom4) { p.Layout = LayoutMode.Top2Bottom5; migrated = true; }
+                        if (p.Name == "빅2 + 스몰4 관제 (2+4)") { p.Name = "빅2 + 스몰5 관제 (2+5)"; migrated = true; }
                         p.EnsureNineSlots();
                         for (int i = 0; i < p.Slots.Count; i++)
                         {
@@ -74,6 +76,15 @@ public static class MacPresetService
                                 migrated = true;
                             }
                         }
+                    }
+                    if (list.Count >= 2 &&
+                        list[0].Name == "기본 멀티뷰 (3x3)" && list[0].Layout == LayoutMode.Grid3x3 &&
+                        list[1].Name == "웹 플랫폼 관제 (2x2)" && list[1].Layout == LayoutMode.Grid2x2)
+                    {
+                        (list[0], list[1]) = (list[1], list[0]);
+                        list[0].Name = "기본 멀티뷰 (2x2)";
+                        list[1].Name = "멀티뷰 관제 (3x3)";
+                        migrated = true;
                     }
                     if (migrated) SavePresets(list);
                     return list;
@@ -200,7 +211,7 @@ public sealed class MacHttpControlServer : IDisposable
                     var m = path.Split('/').Last() switch
                     {
                         "2x2" => LayoutMode.Grid2x2,
-                        "2+4" or "2plus4" or "top2bottom4" => LayoutMode.Top2Bottom4,
+                        "2+5" or "2plus5" or "top2bottom5" or "2+4" or "2plus4" or "top2bottom4" => LayoutMode.Top2Bottom5,
                         _ => LayoutMode.Grid3x3
                     };
                     OnSetLayout?.Invoke(m);

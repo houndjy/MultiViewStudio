@@ -136,8 +136,8 @@ jobs:
             <key>CFBundleName</key><string>MultiView Studio</string>
             <key>CFBundleDisplayName</key><string>MultiView Studio</string>
             <key>CFBundleIdentifier</key><string>com.multiviewstudio.mac</string>
-            <key>CFBundleVersion</key><string>1.0.7</string>
-            <key>CFBundleShortVersionString</key><string>1.0.7</string>
+            <key>CFBundleVersion</key><string>1.0.8</string>
+            <key>CFBundleShortVersionString</key><string>1.0.8</string>
             <key>CFBundleExecutable</key><string>MultiViewStudio</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>LSMinimumSystemVersion</key><string>12.0</string>
@@ -158,8 +158,83 @@ jobs:
           name: MultiViewStudio-macOS-${{ matrix.label }}
           path: MultiViewStudio-macOS-${{ matrix.label }}.zip
 
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Fetch Official MobileVLCKit.xcframework (SRT / RTMP / VideoToolbox)
+        run: |
+          mkdir -p MultiViewStudio.iOS/Frameworks _dl_vlc
+          VLC_URL="https://download.videolan.org/pub/cocoapods/prod/MobileVLCKit-3.6.0-c73b779f-dd8bfdba.tar.xz"
+          curl -fsSL -o _dl_vlc/vlc.tar.xz "$VLC_URL"
+          tar -xf _dl_vlc/vlc.tar.xz -C _dl_vlc
+          XCFW=$(find _dl_vlc -maxdepth 4 -name "MobileVLCKit.xcframework" | head -n 1)
+          if [ -n "$XCFW" ]; then
+            cp -R "$XCFW" MultiViewStudio.iOS/Frameworks/MobileVLCKit.xcframework
+          else
+            FW=$(find _dl_vlc -maxdepth 4 -name "MobileVLCKit.framework" | head -n 1)
+            xcodebuild -create-xcframework -framework "$FW" -output MultiViewStudio.iOS/Frameworks/MobileVLCKit.xcframework
+          fi
+          ls -la MultiViewStudio.iOS/Frameworks/MobileVLCKit.xcframework
+
+      - name: Generate iOS AppIcon Asset Catalog
+        run: |
+          ICON_DIR="MultiViewStudio.iOS/Resources/Assets.xcassets/AppIcon.appiconset"
+          mkdir -p "$ICON_DIR"
+          cat > MultiViewStudio.iOS/Resources/Assets.xcassets/Contents.json << 'EOF'
+          { "info": { "version": 1, "author": "xcode" } }
+          EOF
+          if [ -f Assets/app.png ]; then
+            sips -z 1024 1024 Assets/app.png --out "$ICON_DIR/AppIcon-1024.png" >/dev/null
+            cat > "$ICON_DIR/Contents.json" << 'EOF'
+          {
+            "images": [
+              { "filename": "AppIcon-1024.png", "idiom": "universal", "platform": "ios", "size": "1024x1024" }
+            ],
+            "info": { "version": 1, "author": "xcode" }
+          }
+          EOF
+          else
+            cat > "$ICON_DIR/Contents.json" << 'EOF'
+          { "images": [], "info": { "version": 1, "author": "xcode" } }
+          EOF
+          fi
+
+      - name: Generate Xcode Project and Build Unsigned Universal iOS/iPadOS IPA
+        run: |
+          cd MultiViewStudio.iOS
+          xcodegen generate
+          xcodebuild \
+            -project MultiViewStudio.xcodeproj \
+            -scheme MultiViewStudio \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            clean build
+
+          APP_PATH="build/Build/Products/Release-iphoneos/MultiViewStudio.app"
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/MultiViewStudio.app
+          zip -qry ../MultiViewStudio-iOS-Unsigned.ipa Payload
+          ls -lh ../MultiViewStudio-iOS-Unsigned.ipa
+
+      - name: Upload iOS Unsigned IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MultiViewStudio-iOS-Unsigned
+          path: MultiViewStudio-iOS-Unsigned.ipa
+
   create-release:
-    needs: [build-windows, build-macos]
+    needs: [build-windows, build-macos, build-ios]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -172,7 +247,7 @@ jobs:
       - name: Generate SHA-256 Checksums
         run: |
           cd release_assets
-          sha256sum MultiViewStudio.exe MultiViewStudio-macOS-AppleSilicon.zip MultiViewStudio-macOS-Intel.zip > SHA256SUMS.txt
+          sha256sum MultiViewStudio.exe MultiViewStudio-macOS-AppleSilicon.zip MultiViewStudio-macOS-Intel.zip MultiViewStudio-iOS-Unsigned.ipa > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -184,4 +259,5 @@ jobs:
             release_assets/MultiViewStudio.exe
             release_assets/MultiViewStudio-macOS-AppleSilicon.zip
             release_assets/MultiViewStudio-macOS-Intel.zip
+            release_assets/MultiViewStudio-iOS-Unsigned.ipa
             release_assets/SHA256SUMS.txt
