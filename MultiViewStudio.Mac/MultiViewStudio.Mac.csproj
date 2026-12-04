@@ -9,6 +9,7 @@
     <AssemblyName>MultiViewStudio</AssemblyName>
     <RootNamespace>MultiViewStudio.Mac</RootNamespace>
     <Version>1.0.4</Version>
+    <RuntimeIdentifiers>osx-arm64;osx-x64</RuntimeIdentifiers>
     <BuiltInComInteropSupport>false</BuiltInComInteropSupport>
     <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
     <DebugType>none</DebugType>
