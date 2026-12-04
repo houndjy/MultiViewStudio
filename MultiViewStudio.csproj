@@ -23,6 +23,7 @@
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
+    <DefaultItemExcludes>$(DefaultItemExcludes);MultiViewStudio.Mac\**;MultiViewStudio\**;dist\**;dist_stage\**;.tools\**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>
