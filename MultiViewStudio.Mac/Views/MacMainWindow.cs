@@ -81,8 +81,13 @@ public sealed class MacMainWindow : Window
         _presetCombo.SelectionChanged += (_, _) =>
         {
             if (_suppressPreset) return;
-            if (_presetCombo.SelectedIndex >= 0 && _presetCombo.SelectedIndex < _presets.Count)
-                SelectPreset(_presets[_presetCombo.SelectedIndex]);
+            int sel = _presetCombo.SelectedIndex;
+            if (sel >= 0 && sel < _presets.Count && !ReferenceEquals(_presets[sel], _currentPreset))
+            {
+                var target = _presets[sel];
+                // Defer until after Avalonia ComboBox closes its popup and finishes selection transaction
+                Dispatcher.UIThread.Post(() => SelectPreset(target, refreshComboItems: false), DispatcherPriority.Background);
+            }
         };
 
         var saveBtn = new Button { Content = "저장" };
@@ -400,8 +405,29 @@ public sealed class MacMainWindow : Window
         RebuildGrid();
     }
 
-    private void SetLayout(LayoutMode m) { _layout = m; _maximizedIdx = null; RebuildGrid(); SaveAll(); }
-    private void SelectPreset(PresetProfile p) { _currentPreset = p; _layout = p.Layout; _maximizedIdx = null; BindPresets(); BindAllSlots(); RebuildGrid(); }
+    private void SetLayout(LayoutMode m) { _layout = NormalizeLayout(m); _maximizedIdx = null; RebuildGrid(); SaveAll(); }
+    private void SelectPreset(PresetProfile p, bool refreshComboItems = true)
+    {
+        _currentPreset = p;
+        _currentPreset.EnsureNineSlots();
+        _layout = NormalizeLayout(p.Layout);
+        _maximizedIdx = null;
+        if (refreshComboItems)
+        {
+            BindPresets();
+        }
+        else
+        {
+            _suppressPreset = true;
+            _presetCombo.SelectedIndex = Math.Max(0, _presets.IndexOf(_currentPreset));
+            _suppressPreset = false;
+        }
+        RebuildGrid();
+        BindAllSlots();
+        UpdateAudioPill();
+        SaveAll();
+        ShowToast($"프리셋 불러오기: {_currentPreset.Name}");
+    }
     private void MuteAll() { _activeAudio.Clear(); RefreshSlotFlags(); UpdateAudioPill(); }
     private void SyncAll() { foreach (var s in _slots) s.SyncOrReload(); ShowToast("모든 라이브 스트림 동기화 실행"); }
     private void RefreshSlotFlags() { for (int i = 0; i < 9; i++) _slots[i].UpdateFlags(_settings, _activeAudio.Contains(i), _maximizedIdx == i); }

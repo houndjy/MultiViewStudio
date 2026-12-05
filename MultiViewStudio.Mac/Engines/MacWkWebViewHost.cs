@@ -128,10 +128,12 @@ public sealed class MacWkWebViewHost : NativeControlHost
 
     protected override void DestroyNativeControlCore(IPlatformHandle control)
     {
-        if (_wkWebView != IntPtr.Zero && OperatingSystem.IsMacOS())
+        var wv = _wkWebView;
+        _wkWebView = IntPtr.Zero;
+        if (wv != IntPtr.Zero && OperatingSystem.IsMacOS())
         {
-            try { SendPtr(_wkWebView, sel_registerName("release")); } catch { }
-            _wkWebView = IntPtr.Zero;
+            try { SendPtr(wv, sel_registerName("stopLoading")); } catch { }
+            try { SendPtr(wv, sel_registerName("release")); } catch { }
         }
         base.DestroyNativeControlCore(control);
     }
