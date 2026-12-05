@@ -92,7 +92,7 @@ public sealed class MacWkWebViewHost : NativeControlHost
                     if (e.ctrlKey || e.altKey || e.metaKey) return;
                     if (isEditable(document.activeElement) || isEditable(e.target)) return;
                     const c = e.code || '';
-                    if (/^(Digit|Numpad)[1-9]$/.test(c) || c === 'KeyM' || c === 'KeyH' || c === 'F10' || c === 'F11' || c === 'Tab') {
+                    if (/^(Digit|Numpad)[1-9]$/.test(c) || c === 'KeyM' || c === 'KeyH' || c === 'F9' || c === 'F10' || c === 'F11' || c === 'Tab') {
                       e.preventDefault();
                       e.stopImmediatePropagation();
                     }

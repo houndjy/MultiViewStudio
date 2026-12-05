@@ -53,6 +53,7 @@ public class AppSettings
     public bool ShowStatsOverlay { get; set; } = true;
     public bool CleanView { get; set; } = false;
     public bool HoverLock { get; set; } = false;
+    public bool ShowClock { get; set; } = true;
     public bool AlwaysOnTop { get; set; } = false;
     public bool ShowVuMeters { get; set; } = true;
     public bool PreferOmtPreviewStream { get; set; } = true;

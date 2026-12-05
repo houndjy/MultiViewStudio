@@ -27,7 +27,10 @@ public sealed class MacMainWindow : Window
     private readonly DispatcherTimer _perfTimer;
     private readonly DispatcherTimer _clockTimer;
     private readonly TextBlock _clockText;
+    private readonly TextBlock _timerText;
     private readonly Button _timerBtn;
+    private string _lastClockStr = string.Empty;
+    private string _lastTimerStr = "⏱ 00:00:00";
     private bool _onAirTimerRunning;
     private TimeSpan _onAirElapsed = TimeSpan.Zero;
     private DateTime _onAirLastTickUtc;
@@ -37,6 +40,13 @@ public sealed class MacMainWindow : Window
     private readonly TextBlock _audioText;
     private readonly Button _themeBtn;
     private readonly Button _hoverLockBtn;
+    private readonly Button _statsBtn;
+    private readonly Button _cleanBtn;
+    private readonly Button _fullBtn;
+    private readonly Button _pinBtn;
+    private readonly Button _settingsBtn;
+    private readonly Border _clockPanel;
+    private readonly Dictionary<LayoutMode, Button> _layoutBtns = new();
     private readonly Border _topToolbar;
     private readonly Border _footerBar;
     private readonly Grid _gridContainer;
@@ -108,30 +118,33 @@ public sealed class MacMainWindow : Window
         {
             var b = new Button { Content = lbl, Padding = new Thickness(8, 4) };
             b.Click += (_, _) => SetLayout(mode);
+            _layoutBtns[mode] = b;
             layoutBar.Children.Add(b);
         }
 
         _audioText = new TextBlock { Text = "🔇 전체 음소거", FontSize = 12, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
         _audioPill = new Border { BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(5), Padding = new Thickness(8, 4), Child = _audioText };
 
-        var muteBtn = new Button { Content = "전체 음소거" };
+        var muteBtn = new Button { Content = "음소거", Padding = new Thickness(7, 4) };
         muteBtn.Click += (_, _) => MuteAll();
-        var statsBtn = new Button { Content = "통계" };
-        statsBtn.Click += (_, _) => { _settings.ShowStatsOverlay = !_settings.ShowStatsOverlay; RefreshSlotFlags(); SaveAll(); };
-        var cleanBtn = new Button { Content = "클린뷰" };
-        cleanBtn.Click += (_, _) => { _settings.CleanView = !_settings.CleanView; RefreshSlotFlags(); SaveAll(); };
-        _hoverLockBtn = new Button { Content = _settings.HoverLock ? "🔒 잠금 ON" : "🔓 잠금 OFF" };
+        _statsBtn = new Button { Content = "통계", Padding = new Thickness(7, 4) };
+        _statsBtn.Click += (_, _) => ToggleStats();
+        _cleanBtn = new Button { Content = "클린", Padding = new Thickness(7, 4) };
+        _cleanBtn.Click += (_, _) => ToggleClean();
+        _hoverLockBtn = new Button { Content = _settings.HoverLock ? "🔒 잠금 ON" : "🔓 잠금 OFF", Padding = new Thickness(7, 4) };
         _hoverLockBtn.Click += (_, _) => ToggleHoverLock();
-        var fullBtn = new Button { Content = "⛶ 전체" };
-        fullBtn.Click += (_, _) => ToggleFullscreen();
-        var syncBtn = new Button { Content = "동기화" };
+        _fullBtn = new Button { Content = "⛶ 전체", Padding = new Thickness(7, 4) };
+        _fullBtn.Click += (_, _) => ToggleFullscreen();
+        var syncBtn = new Button { Content = "동기화", Padding = new Thickness(7, 4) };
         syncBtn.Click += (_, _) => SyncAll();
-        var newWinBtn = new Button { Content = "+ 창" };
+        var newWinBtn = new Button { Content = "+ 창", Padding = new Thickness(7, 4) };
         newWinBtn.Click += (_, _) => new MacMainWindow(isSecondary: true).Show();
-        var pinBtn = new Button { Content = "📌 고정" };
-        pinBtn.Click += (_, _) => { _settings.AlwaysOnTop = !_settings.AlwaysOnTop; Topmost = _settings.AlwaysOnTop; SaveAll(); };
+        _pinBtn = new Button { Content = "📌", Padding = new Thickness(7, 4) };
+        ToolTip.SetTip(_pinBtn, "항상 위에 고정");
+        _pinBtn.Click += (_, _) => { _settings.AlwaysOnTop = !_settings.AlwaysOnTop; Topmost = _settings.AlwaysOnTop; UpdateToolbarVisuals(); SaveAll(); };
 
-        _themeBtn = new Button { Content = _settings.IsDarkTheme ? "☀️ Light" : "🌙 Dark", FontWeight = FontWeight.SemiBold };
+        _themeBtn = new Button { Content = _settings.IsDarkTheme ? "☀️" : "🌙", FontWeight = FontWeight.SemiBold, Padding = new Thickness(7, 4) };
+        ToolTip.SetTip(_themeBtn, "Light / Dark 테마 전환");
         _themeBtn.Click += (_, _) =>
         {
             _settings.IsDarkTheme = !_settings.IsDarkTheme;
@@ -139,6 +152,10 @@ public sealed class MacMainWindow : Window
             RefreshSlotFlags();
             SaveAll();
         };
+
+        _settingsBtn = new Button { Content = "⚙ 설정", FontWeight = FontWeight.SemiBold, Padding = new Thickness(7, 4) };
+        ToolTip.SetTip(_settingsBtn, "환경 설정");
+        _settingsBtn.Click += async (_, _) => await OpenSettingsAsync();
 
         var leftBar = new StackPanel
         {
@@ -161,19 +178,27 @@ public sealed class MacMainWindow : Window
             FontWeight = FontWeight.Bold,
             VerticalAlignment = VerticalAlignment.Center
         };
+        _timerText = new TextBlock
+        {
+            Text = "⏱ 00:00:00",
+            FontFamily = new FontFamily("Menlo, Consolas, monospace"),
+            FontSize = 12,
+            FontWeight = FontWeight.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        };
         _timerBtn = new Button
         {
-            Content = "⏱ 00:00:00",
-            FontFamily = new FontFamily("Menlo, Consolas, monospace"),
-            Padding = new Thickness(6, 2)
+            Content = _timerText,
+            MinWidth = 96,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            Padding = new Thickness(7, 3)
         };
         ToolTip.SetTip(_timerBtn, "좌클릭: 경과 타이머 시작/일시정지 | 우클릭: 00:00:00 리셋");
         _timerBtn.Click += (_, _) =>
         {
             _onAirTimerRunning = !_onAirTimerRunning;
             _onAirLastTickUtc = DateTime.UtcNow;
-            _timerBtn.Background = _onAirTimerRunning ? Brush.Parse("#2563EB") : null;
-            _timerBtn.Foreground = _onAirTimerRunning ? Brushes.White : null;
+            SetAccentState(_timerBtn, _onAirTimerRunning);
         };
         _timerBtn.PointerReleased += (_, e) =>
         {
@@ -181,13 +206,13 @@ public sealed class MacMainWindow : Window
             {
                 _onAirTimerRunning = false;
                 _onAirElapsed = TimeSpan.Zero;
-                _timerBtn.Content = "⏱ 00:00:00";
-                _timerBtn.Background = null;
-                _timerBtn.Foreground = null;
+                _lastTimerStr = "⏱ 00:00:00";
+                _timerText.Text = _lastTimerStr;
+                SetAccentState(_timerBtn, false);
                 e.Handled = true;
             }
         };
-        var clockPanel = new Border
+        _clockPanel = new Border
         {
             BorderThickness = new Thickness(1),
             BorderBrush = Brush.Parse("#475569"),
@@ -195,6 +220,7 @@ public sealed class MacMainWindow : Window
             Padding = new Thickness(8, 2),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
+            IsVisible = _settings.ShowClock,
             Child = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
@@ -207,17 +233,17 @@ public sealed class MacMainWindow : Window
         var rightBar = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 4,
+            Spacing = 3,
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { _audioPill, muteBtn, _hoverLockBtn, statsBtn, cleanBtn, fullBtn, syncBtn, newWinBtn, pinBtn, _themeBtn }
+            Children = { _audioPill, muteBtn, _hoverLockBtn, _statsBtn, _cleanBtn, _fullBtn, syncBtn, newWinBtn, _pinBtn, _themeBtn, _settingsBtn }
         };
 
         var topGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
         Grid.SetColumn(leftBar, 0);
-        Grid.SetColumn(clockPanel, 1);
+        Grid.SetColumn(_clockPanel, 1);
         Grid.SetColumn(rightBar, 2);
         topGrid.Children.Add(leftBar);
-        topGrid.Children.Add(clockPanel);
+        topGrid.Children.Add(_clockPanel);
         topGrid.Children.Add(rightBar);
         _topToolbar = new Border { Padding = new Thickness(8, 6), BorderThickness = new Thickness(0, 0, 0, 1), BorderBrush = Brush.Parse("#334155"), Child = topGrid };
 
@@ -254,13 +280,23 @@ public sealed class MacMainWindow : Window
         _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         _clockTimer.Tick += (_, _) =>
         {
-            _clockText.Text = DateTime.Now.ToString("HH:mm:ss");
+            var cStr = DateTime.Now.ToString("HH:mm:ss");
+            if (cStr != _lastClockStr)
+            {
+                _lastClockStr = cStr;
+                _clockText.Text = cStr;
+            }
             if (_onAirTimerRunning)
             {
                 var now = DateTime.UtcNow;
                 _onAirElapsed += now - _onAirLastTickUtc;
                 _onAirLastTickUtc = now;
-                _timerBtn.Content = $"⏱ {_onAirElapsed:hh\\:mm\\:ss}";
+                var tStr = $"⏱ {_onAirElapsed:hh\\:mm\\:ss}";
+                if (tStr != _lastTimerStr)
+                {
+                    _lastTimerStr = tStr;
+                    _timerText.Text = tStr;
+                }
             }
         };
 
@@ -270,8 +306,10 @@ public sealed class MacMainWindow : Window
             BindPresets();
             BindAllSlots();
             RebuildGrid();
+            UpdateToolbarVisuals();
             UpdateAudioPill();
             if (!_isSecondary && _settings.EnableHttpApi) StartHttpApi();
+            else _statusApi.Text = "API: OFF";
             _perfTimer.Start();
             _clockTimer.Start();
         };
@@ -290,7 +328,7 @@ public sealed class MacMainWindow : Window
         if (Application.Current != null)
             Application.Current.RequestedThemeVariant = _settings.IsDarkTheme ? ThemeVariant.Dark : ThemeVariant.Light;
         if (_themeBtn != null)
-            _themeBtn.Content = _settings.IsDarkTheme ? "☀️ Light" : "🌙 Dark";
+            _themeBtn.Content = _settings.IsDarkTheme ? "☀️" : "🌙";
     }
 
     private void StartHttpApi()
@@ -405,7 +443,7 @@ public sealed class MacMainWindow : Window
         RebuildGrid();
     }
 
-    private void SetLayout(LayoutMode m) { _layout = NormalizeLayout(m); _maximizedIdx = null; RebuildGrid(); SaveAll(); }
+    private void SetLayout(LayoutMode m) { _layout = NormalizeLayout(m); _maximizedIdx = null; RebuildGrid(); UpdateToolbarVisuals(); SaveAll(); }
     private void SelectPreset(PresetProfile p, bool refreshComboItems = true)
     {
         _currentPreset = p;
@@ -424,13 +462,60 @@ public sealed class MacMainWindow : Window
         }
         RebuildGrid();
         BindAllSlots();
+        UpdateToolbarVisuals();
         UpdateAudioPill();
         SaveAll();
         ShowToast($"프리셋 불러오기: {_currentPreset.Name}");
     }
     private void MuteAll() { _activeAudio.Clear(); RefreshSlotFlags(); UpdateAudioPill(); }
     private void SyncAll() { foreach (var s in _slots) s.SyncOrReload(); ShowToast("모든 라이브 스트림 동기화 실행"); }
-    private void RefreshSlotFlags() { for (int i = 0; i < 9; i++) _slots[i].UpdateFlags(_settings, _activeAudio.Contains(i), _maximizedIdx == i); }
+    private void RefreshSlotFlags()
+    {
+        for (int i = 0; i < 9; i++) _slots[i].UpdateFlags(_settings, _activeAudio.Contains(i), _maximizedIdx == i);
+        UpdateToolbarVisuals();
+    }
+
+    private async Task OpenSettingsAsync()
+    {
+        var dlg = new MacSettingsDialog(_settings, _currentPreset);
+        var ok = await dlg.ShowDialog<bool>(this);
+        if (ok)
+        {
+            _settings = dlg.ResultSettings;
+            _clockPanel.IsVisible = _settings.ShowClock;
+            if (!_isSecondary)
+            {
+                if (_settings.EnableHttpApi) StartHttpApi();
+                else { _httpServer.Stop(); _statusApi.Text = "API: OFF"; }
+            }
+            if (dlg.ImportedPreset != null)
+            {
+                _presets.Add(dlg.ImportedPreset);
+                SelectPreset(dlg.ImportedPreset, refreshComboItems: true);
+            }
+            else
+            {
+                RefreshSlotFlags();
+                SaveAll();
+            }
+            ShowToast("환경 설정이 적용되었습니다");
+        }
+    }
+
+    private void UpdateToolbarVisuals()
+    {
+        foreach (var kv in _layoutBtns)
+            SetAccentState(kv.Value, _maximizedIdx == null && _layout == kv.Key);
+
+        _clockPanel.IsVisible = _settings.ShowClock;
+        SetAccentState(_timerBtn, _onAirTimerRunning);
+        SetAccentState(_statsBtn, _settings.ShowStatsOverlay);
+        SetAccentState(_cleanBtn, _settings.CleanView);
+        _hoverLockBtn.Content = _settings.HoverLock ? "🔒 잠금 ON" : "🔓 잠금 OFF";
+        SetAccentState(_hoverLockBtn, _settings.HoverLock);
+        SetAccentState(_fullBtn, _isFullscreen);
+        SetAccentState(_pinBtn, _settings.AlwaysOnTop);
+    }
     private void ShowToast(string msg) => _toastText.Text = msg;
 
     private void UpdateAudioPill()
@@ -462,12 +547,40 @@ public sealed class MacMainWindow : Window
         MacPresetService.SavePresets(_presets);
     }
 
+    private void SetAccentState(Button btn, bool active)
+    {
+        if (active)
+        {
+            btn.Background = Brush.Parse("#2563EB");
+            btn.Foreground = Brushes.White;
+        }
+        else
+        {
+            bool dark = _settings.IsDarkTheme;
+            btn.Background = Brush.Parse(dark ? "#202A3E" : "#E2E8F0");
+            btn.Foreground = Brush.Parse(dark ? "#EEF2F8" : "#0F172A");
+        }
+    }
+
+    private void ToggleStats()
+    {
+        _settings.ShowStatsOverlay = !_settings.ShowStatsOverlay;
+        RefreshSlotFlags();
+        SaveAll();
+        ShowToast(_settings.ShowStatsOverlay ? "상세 통계 오버레이 ON (F9)" : "상세 통계 오버레이 OFF");
+    }
+
+    private void ToggleClean()
+    {
+        _settings.CleanView = !_settings.CleanView;
+        RefreshSlotFlags();
+        SaveAll();
+        ShowToast(_settings.CleanView ? "클린뷰 ON (H 키로 복귀)" : "클린뷰 OFF");
+    }
+
     private void ToggleHoverLock()
     {
         _settings.HoverLock = !_settings.HoverLock;
-        _hoverLockBtn.Content = _settings.HoverLock ? "🔒 잠금 ON" : "🔓 잠금 OFF";
-        _hoverLockBtn.Background = _settings.HoverLock ? Brush.Parse("#2563EB") : null;
-        _hoverLockBtn.Foreground = _settings.HoverLock ? Brushes.White : null;
         RefreshSlotFlags();
         SaveAll();
         ShowToast(_settings.HoverLock ? "🔒 마우스 오버/클릭 잠금 ON (F10 해제)" : "🔓 마우스 오버/클릭 잠금 OFF");
@@ -480,6 +593,7 @@ public sealed class MacMainWindow : Window
         _footerBar.IsVisible = !_isFullscreen;
         _gridContainer.Margin = _isFullscreen ? new Thickness(0) : new Thickness(6);
         WindowState = _isFullscreen ? WindowState.FullScreen : WindowState.Normal;
+        UpdateToolbarVisuals();
     }
 
     private void Window_KeyDown(object? sender, KeyEventArgs e)
@@ -490,19 +604,20 @@ public sealed class MacMainWindow : Window
             if (_maximizedIdx != null) _maximizedIdx = null;
             else _maximizedIdx = _targetedIdx;
             RebuildGrid();
+            UpdateToolbarVisuals();
             e.Handled = true;
             return;
         }
-        if (e.Key == Key.F9) { _settings.ShowStatsOverlay = !_settings.ShowStatsOverlay; RefreshSlotFlags(); SaveAll(); e.Handled = true; return; }
+        if (e.Key == Key.F9) { ToggleStats(); e.Handled = true; return; }
         if (e.Key == Key.F10) { ToggleHoverLock(); e.Handled = true; return; }
         if (e.Key == Key.F11) { ToggleFullscreen(); e.Handled = true; return; }
         if (e.Key == Key.Escape)
         {
-            if (_maximizedIdx != null) { _maximizedIdx = null; RebuildGrid(); e.Handled = true; return; }
+            if (_maximizedIdx != null) { _maximizedIdx = null; RebuildGrid(); UpdateToolbarVisuals(); e.Handled = true; return; }
             if (_isFullscreen) { ToggleFullscreen(); e.Handled = true; return; }
         }
         if (e.Key == Key.M) { MuteAll(); e.Handled = true; return; }
-        if (e.Key == Key.H) { _settings.CleanView = !_settings.CleanView; RefreshSlotFlags(); e.Handled = true; return; }
+        if (e.Key == Key.H) { ToggleClean(); e.Handled = true; return; }
 
         int idx = e.Key switch
         {
