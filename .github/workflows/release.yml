@@ -51,27 +51,38 @@ jobs:
           $wv2Asset = $wv2Rel.assets | Where-Object { $_.name -match "FixedVersionRuntime.*x64\.cab$" } | Select-Object -First 1
           curl.exe -L -o "NativeLibs/WebView2FixedRuntime.cab" $wv2Asset.browser_download_url
 
-          # 4. Haivision libsrt (srt-live-transmit.exe + runtime DLLs for exact SRT telemetry)
+          # 4. Haivision libsrt (in-process libsrt.dll + MSYS2 UCRT64 runtime DLLs)
           New-Item -ItemType Directory -Force -Path "NativeLibs/srt-bin", "_dl/msys_srt" | Out-Null
           $msysBase = "https://mirror.msys2.org/mingw/ucrt64/"
           $msysHtml = (Invoke-WebRequest -Uri $msysBase -UseBasicParsing).Content
           $srtPkg = ([regex]::Matches($msysHtml, 'mingw-w64-ucrt-x86_64-srt-[0-9][^"<>]+\.pkg\.tar\.zst') | ForEach-Object {$_.Value} | Sort-Object -Unique | Select-Object -Last 1)
           $sslPkg = ([regex]::Matches($msysHtml, 'mingw-w64-ucrt-x86_64-openssl-4\.[^"<>]+\.pkg\.tar\.zst') | ForEach-Object {$_.Value} | Sort-Object -Unique | Select-Object -Last 1)
           $gccPkg = ([regex]::Matches($msysHtml, 'mingw-w64-ucrt-x86_64-gcc-libs-[0-9][^"<>]+\.pkg\.tar\.zst') | ForEach-Object {$_.Value} | Sort-Object -Unique | Select-Object -Last 1)
-          $stdcppPkg = ([regex]::Matches($msysHtml, 'mingw-w64-ucrt-x86_64-libstdc\+\+-[0-9][^"<>]+\.pkg\.tar\.zst') | ForEach-Object {$_.Value} | Sort-Object -Unique | Select-Object -Last 1)
+          $stdcppPkg = ([regex]::Matches($msysHtml, 'mingw-w64-ucrt-x86_64-libstdc(?:\+\+|%2B%2B)-[0-9][^"<>]+\.pkg\.tar\.zst') | ForEach-Object {$_.Value} | Sort-Object -Unique | Select-Object -Last 1)
           $libgccPkg = ([regex]::Matches($msysHtml, 'mingw-w64-ucrt-x86_64-libgcc-[0-9][^"<>]+\.pkg\.tar\.zst') | ForEach-Object {$_.Value} | Sort-Object -Unique | Select-Object -Last 1)
           $pthPkg = ([regex]::Matches($msysHtml, 'mingw-w64-ucrt-x86_64-libwinpthread-git-[0-9][^"<>]+\.pkg\.tar\.zst') | ForEach-Object {$_.Value} | Sort-Object -Unique | Select-Object -Last 1)
           foreach ($pkg in @($srtPkg, $sslPkg, $gccPkg, $stdcppPkg, $libgccPkg, $pthPkg)) {
             if (-not $pkg) { continue }
-            $lf = "_dl/msys_srt/$pkg"
+            $safeName = [System.Uri]::UnescapeDataString($pkg) -replace '[^A-Za-z0-9._\-]', '_'
+            $lf = "_dl/msys_srt/$safeName"
             curl.exe -fsSL -o $lf ($msysBase + $pkg)
             tar.exe -xf $lf -C "_dl/msys_srt"
           }
-          foreach ($fn in @("libsrt.dll", "libcrypto-4-x64.dll", "libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll")) {
+          $requiredSrtDlls = @("libwinpthread-1.dll", "libgcc_s_seh-1.dll", "libstdc++-6.dll", "libcrypto-4-x64.dll", "libsrt.dll")
+          foreach ($fn in $requiredSrtDlls) {
             $fp = "_dl/msys_srt/ucrt64/bin/$fn"
-            if (Test-Path $fp) { Copy-Item $fp "NativeLibs/srt-bin/$fn" -Force }
+            if (-not (Test-Path $fp)) { throw "Required SRT dependency missing from MSYS2 packages: $fn" }
+            Copy-Item $fp "NativeLibs/srt-bin/$fn" -Force
           }
-          if (-not (Test-Path "NativeLibs/srt-bin/libsrt.dll")) { throw "libsrt.dll missing from MSYS2 package" }
+          # Prove libsrt.dll actually loads with zero missing dependencies before publishing
+          foreach ($fn in $requiredSrtDlls) {
+            $full = (Resolve-Path "NativeLibs/srt-bin/$fn").Path
+            $h = [IntPtr]::Zero
+            if (-not [System.Runtime.InteropServices.NativeLibrary]::TryLoad($full, [ref]$h)) {
+              throw "NativeLibrary.TryLoad failed for $fn"
+            }
+          }
+          Write-Host "Verified all 5 SRT native DLLs loaded cleanly."
 
           Get-ChildItem "NativeLibs" -Recurse -File | Format-Table Name, Length -AutoSize
 
@@ -136,8 +147,8 @@ jobs:
             <key>CFBundleName</key><string>MultiView Studio</string>
             <key>CFBundleDisplayName</key><string>MultiView Studio</string>
             <key>CFBundleIdentifier</key><string>com.multiviewstudio.mac</string>
-            <key>CFBundleVersion</key><string>1.0.9</string>
-            <key>CFBundleShortVersionString</key><string>1.0.9</string>
+            <key>CFBundleVersion</key><string>1.0.10</string>
+            <key>CFBundleShortVersionString</key><string>1.0.10</string>
             <key>CFBundleExecutable</key><string>MultiViewStudio</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>LSMinimumSystemVersion</key><string>12.0</string>

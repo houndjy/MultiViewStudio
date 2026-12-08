@@ -147,6 +147,7 @@ public sealed class SrtStatsBridge : IDisposable
     private static readonly object LibLock = new();
     private static bool _libLoaded;
     private static bool _libLoadAttempted;
+    private static string _libLoadFailReason = string.Empty;
     private static IntPtr _libHandle;
     private static FnSrtStartup? _srtStartup;
     private static FnSrtCleanup? _srtCleanup;
@@ -210,18 +211,33 @@ public sealed class SrtStatsBridge : IDisposable
             try
             {
                 var dir = FindLibraryDirectory();
-                if (dir == null) return false;
+                if (dir == null)
+                {
+                    _libLoadFailReason = "srt-bin\\libsrt.dll 없음";
+                    return false;
+                }
 
                 // Preload sibling MSYS2 UCRT64 runtime dependencies in topological order
                 foreach (var dep in new[] { "libwinpthread-1.dll", "libgcc_s_seh-1.dll", "libstdc++-6.dll", "libcrypto-4-x64.dll" })
                 {
                     var depPath = Path.Combine(dir, dep);
-                    if (File.Exists(depPath))
-                        NativeLibrary.TryLoad(depPath, out _);
+                    if (!File.Exists(depPath))
+                    {
+                        _libLoadFailReason = $"{dep} 누락";
+                        return false;
+                    }
+                    if (!NativeLibrary.TryLoad(depPath, out _))
+                    {
+                        _libLoadFailReason = $"{dep} 로드 실패 (Err {Marshal.GetLastPInvokeError()})";
+                        return false;
+                    }
                 }
 
                 if (!NativeLibrary.TryLoad(Path.Combine(dir, "libsrt.dll"), out _libHandle))
+                {
+                    _libLoadFailReason = $"libsrt.dll 로드 실패 (Err {Marshal.GetLastPInvokeError()})";
                     return false;
+                }
 
                 _srtStartup = GetFn<FnSrtStartup>("srt_startup");
                 _srtCleanup = GetFn<FnSrtCleanup>("srt_cleanup");
@@ -277,7 +293,7 @@ public sealed class SrtStatsBridge : IDisposable
 
         if (!EnsureLoaded())
         {
-            LastError = "libsrt.dll 로드 실패";
+            LastError = string.IsNullOrEmpty(_libLoadFailReason) ? "libsrt.dll 로드 실패" : $"libsrt.dll 로드 실패 ({_libLoadFailReason})";
             return false;
         }
 
@@ -339,11 +355,13 @@ public sealed class SrtStatsBridge : IDisposable
         error = string.Empty;
 
         var raw = config.Url.Trim();
+        if (!raw.Contains("://", StringComparison.Ordinal))
+            raw = "srt://" + raw;
         if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri) ||
             !uri.Scheme.Equals("srt", StringComparison.OrdinalIgnoreCase) ||
             uri.Port <= 0 || uri.Port > 65535)
         {
-            error = "SRT 주소 형식 오류 (예: srt://host:9000)";
+            error = "SRT 주소 형식 오류 (예: srt://host:10000)";
             return false;
         }
 

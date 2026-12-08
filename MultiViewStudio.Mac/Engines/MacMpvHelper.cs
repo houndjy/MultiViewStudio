@@ -85,7 +85,7 @@ public static class MacMpvHelper
                 // Parent-PID watchdog ensures mpv is terminated even if MultiViewStudio crashes or is SIGKILLed;
                 // playlist file is shredded shortly after mpv opens it; --load-unsafe-playlists allows srt:// & rtmp:// entries.
                 string script =
-                    $"\"{bin}\" --hwdec=videotoolbox --profile=low-latency --cache=no --force-window=yes --load-unsafe-playlists " +
+                    $"\"{bin}\" --hwdec=videotoolbox --profile=low-latency --demuxer-lavf-probe-info=yes --demuxer-lavf-analyzeduration=2.0 --stream-buffer-size=128k --cache=no --force-window=yes --load-unsafe-playlists " +
                     $"--input-ipc-server=\"{ipcPath}\" --title=\"{safeTitle}\" " +
                     $"--mute={(muted ? "yes" : "no")} --volume={clampedVol} --playlist=\"{tempPlaylist}\" & " +
                     $"MP=$!; (sleep 3; rm -f \"{tempPlaylist}\") & " +
@@ -110,6 +110,9 @@ public static class MacMpvHelper
                 };
                 psi.ArgumentList.Add("--hwdec=videotoolbox");
                 psi.ArgumentList.Add("--profile=low-latency");
+                psi.ArgumentList.Add("--demuxer-lavf-probe-info=yes");
+                psi.ArgumentList.Add("--demuxer-lavf-analyzeduration=2.0");
+                psi.ArgumentList.Add("--stream-buffer-size=128k");
                 psi.ArgumentList.Add("--cache=no");
                 psi.ArgumentList.Add("--force-window=yes");
                 psi.ArgumentList.Add("--load-unsafe-playlists");

@@ -171,6 +171,10 @@ public sealed class MpvHostControl : HwndHost
             if (config.Kind == SourceKind.Srt)
             {
                 LibMpvInterop.mpv_set_property_string(_mpv, "profile", "low-latency");
+                // Override low-latency profile's nostreams/0.1s/4k defaults so vMix/OBS MPEG-TS video+audio tracks always probe reliably
+                LibMpvInterop.mpv_set_property_string(_mpv, "demuxer-lavf-probe-info", "yes");
+                LibMpvInterop.mpv_set_property_string(_mpv, "demuxer-lavf-analyzeduration", "2.0");
+                LibMpvInterop.mpv_set_property_string(_mpv, "stream-buffer-size", "128k");
                 LibMpvInterop.mpv_set_property_string(_mpv, "cache", "no");
                 LibMpvInterop.mpv_set_property_string(_mpv, "demuxer-lavf-format", "mpegts");
                 LibMpvInterop.mpv_set_property_string(_mpv, "demuxer-lavf-o", "fflags=+discardcorrupt,analyzeduration=2000000,probesize=1000000");
@@ -180,6 +184,9 @@ public sealed class MpvHostControl : HwndHost
             else if (config.Kind is SourceKind.Rtmp or SourceKind.Hls)
             {
                 LibMpvInterop.mpv_set_property_string(_mpv, "profile", "low-latency");
+                LibMpvInterop.mpv_set_property_string(_mpv, "demuxer-lavf-probe-info", "yes");
+                LibMpvInterop.mpv_set_property_string(_mpv, "demuxer-lavf-analyzeduration", "2.0");
+                LibMpvInterop.mpv_set_property_string(_mpv, "stream-buffer-size", "128k");
                 LibMpvInterop.mpv_set_property_string(_mpv, "cache", config.Kind == SourceKind.Hls ? "yes" : "no");
                 LibMpvInterop.mpv_set_property_string(_mpv, "demuxer-lavf-format", "");
                 LibMpvInterop.mpv_set_property_string(_mpv, "demuxer-lavf-o", config.Kind == SourceKind.Hls ? "reconnect=1,reconnect_streamed=1,reconnect_delay_max=3" : "fflags=+discardcorrupt");
