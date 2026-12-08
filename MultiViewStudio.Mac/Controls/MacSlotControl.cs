@@ -39,7 +39,10 @@ public sealed class MacSlotControl : UserControl, IDisposable
     private readonly MacWkWebViewHost _webHost;
     private readonly Image _omtImage;
     private readonly MacOmtEngine _omtEngine;
-    private System.Diagnostics.Process? _externalMpvProc;
+    private MacMpvSession? _mpvSession;
+    private int _tickCount;
+    private int _reconnectAttempts;
+    private DateTime _lastReconnectUtc = DateTime.MinValue;
     private readonly Border _placeholder;
     private readonly TextBlock _placeholderTitle;
     private readonly TextBlock _placeholderSub;
@@ -102,14 +105,16 @@ public sealed class MacSlotControl : UserControl, IDisposable
             if (!string.Equals(v, _config.Url, StringComparison.Ordinal))
             {
                 _config.Url = v;
-                if (_config.Kind == SourceKind.Empty)
+                if (v.StartsWith("omt://", StringComparison.OrdinalIgnoreCase)) { _config.Kind = SourceKind.Omt; _config.PlatformLabel = "OMT"; }
+                else if (v.StartsWith("srt://", StringComparison.OrdinalIgnoreCase)) { _config.Kind = SourceKind.Srt; _config.PlatformLabel = "SRT"; }
+                else if (v.StartsWith("rtmp://", StringComparison.OrdinalIgnoreCase)) { _config.Kind = SourceKind.Rtmp; _config.PlatformLabel = "RTMP"; }
+                else if (File.Exists(v)) { _config.Kind = SourceKind.Local; _config.PlatformLabel = "LOCAL"; _config.LocalWatchFolder = Path.GetDirectoryName(v) ?? ""; }
+                else if (v.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || v.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || _config.Kind == SourceKind.Empty)
                 {
-                    if (v.StartsWith("omt://", StringComparison.OrdinalIgnoreCase)) { _config.Kind = SourceKind.Omt; _config.PlatformLabel = "OMT"; }
-                    else if (v.StartsWith("srt://", StringComparison.OrdinalIgnoreCase)) { _config.Kind = SourceKind.Srt; _config.PlatformLabel = "SRT"; }
-                    else if (v.StartsWith("rtmp://", StringComparison.OrdinalIgnoreCase)) { _config.Kind = SourceKind.Rtmp; _config.PlatformLabel = "RTMP"; }
-                    else if (File.Exists(v)) { _config.Kind = SourceKind.Local; _config.PlatformLabel = "LOCAL"; }
-                    else { _config.Kind = SourceKind.Web; _config.PlatformLabel = "Web"; }
+                    _config.Kind = SourceKind.Web;
+                    _config.PlatformLabel = DetectWebLabel(v);
                 }
+                UpdateChrome();
                 LoadSource();
                 UrlChanged?.Invoke(SlotIndex, v);
             }
@@ -128,7 +133,7 @@ public sealed class MacSlotControl : UserControl, IDisposable
         _cropBtn.Click += (_, _) =>
         {
             _config.WebCropEnabled = !_config.WebCropEnabled;
-            _webHost?.SetAudioAndCrop(_isAudioActive, _config.VolumeGain, _config.WebCropEnabled);
+            _webHost?.SetAudioAndCrop(_isAudioActive, _config.VolumeGain, _config.WebCropEnabled, _settings.HoverLock);
             UpdateChrome();
         };
 
@@ -338,6 +343,9 @@ public sealed class MacSlotControl : UserControl, IDisposable
         _isMaximized = isMaximized;
         UpdateChrome();
         _webHost.SetAudioAndCrop(_isAudioActive, _config.VolumeGain, _config.WebCropEnabled, _settings.HoverLock);
+        _omtEngine.SetAudioState(_isAudioActive, _config.VolumeGain);
+        if (_config.Kind is SourceKind.Srt or SourceKind.Rtmp)
+            MacMpvHelper.SendAudioState(_mpvSession, !_isAudioActive, _config.VolumeGain);
     }
 
     private void UpdateChrome()
@@ -403,10 +411,11 @@ public sealed class MacSlotControl : UserControl, IDisposable
 
     public void LoadSource()
     {
-        MacMpvHelper.StopProcess(ref _externalMpvProc);
+        MacMpvHelper.StopSession(ref _mpvSession);
         _omtEngine.Stop();
         _omtImage.IsVisible = false;
         _webHost.IsVisible = false;
+        _reconnectAttempts = 0;
 
         if (_isSleeping)
         {
@@ -431,7 +440,7 @@ public sealed class MacSlotControl : UserControl, IDisposable
             case SourceKind.Web:
                 _placeholder.IsVisible = false;
                 _webHost.IsVisible = true;
-                _webHost.SetAudioAndCrop(_isAudioActive, _config.VolumeGain, _config.WebCropEnabled);
+                _webHost.SetAudioAndCrop(_isAudioActive, _config.VolumeGain, _config.WebCropEnabled, _settings.HoverLock);
                 _webHost.Navigate(_config.Url);
                 SetStatus("● LIVE", "#DC2626", $"{_config.PlatformLabel} · WKWebView");
                 break;
@@ -439,7 +448,7 @@ public sealed class MacSlotControl : UserControl, IDisposable
             case SourceKind.Local:
                 _placeholder.IsVisible = false;
                 _webHost.IsVisible = true;
-                _webHost.SetAudioAndCrop(_isAudioActive, _config.VolumeGain, false);
+                _webHost.SetAudioAndCrop(_isAudioActive, _config.VolumeGain, false, _settings.HoverLock);
                 _webHost.LoadLocalVideo(_config.Url);
                 SetStatus("▶ LOCAL", "#DB2777", "VideoToolbox HTML5 로컬 재생");
                 break;
@@ -447,17 +456,26 @@ public sealed class MacSlotControl : UserControl, IDisposable
             case SourceKind.Omt:
                 _placeholder.IsVisible = false;
                 _omtImage.IsVisible = true;
+                _omtEngine.SetAudioState(_isAudioActive, _config.VolumeGain);
                 _omtEngine.Start(_config.Url, _config.OmtPreviewQuality || _settings.PreferOmtPreviewStream);
                 SetStatus("⚡ OMT", "#0891B2", "OMT LAN 연결 중...");
                 break;
 
+            case SourceKind.Ndi:
+                _placeholder.IsVisible = true;
+                _placeholderTitle.Text = "NDI (Windows 전용 소스)";
+                _placeholderSub.Text = "macOS에서는 OMT · SRT · RTMP · 웹 소스를 사용할 수 있습니다.";
+                SetStatus("NDI", "#64748B", "macOS 미지원 (Windows 전용)");
+                break;
+
             case SourceKind.Srt:
             case SourceKind.Rtmp:
+            case SourceKind.Hls:
                 _placeholder.IsVisible = true;
                 var mpv = MacMpvHelper.FindMpvBinary();
                 if (mpv != null)
                 {
-                    _externalMpvProc = MacMpvHelper.LaunchExternalMpvPlayer(_config.Url, _config.Name, !_isAudioActive, _config.VolumeGain);
+                    _mpvSession = MacMpvHelper.LaunchExternalMpvPlayer(_config.Url, _config.Name, !_isAudioActive, _config.VolumeGain);
                     _placeholderTitle.Text = $"{_config.PlatformLabel} mpv 플레이어 실행됨";
                     _placeholderSub.Text = System.Text.RegularExpressions.Regex.Replace(_config.Url, @"([?&](?:passphrase|streamid)=)([^&\s]+)", "$1***", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
                     SetStatus("● LIVE", "#10B981", "mpv VideoToolbox");
@@ -494,6 +512,7 @@ public sealed class MacSlotControl : UserControl, IDisposable
             return;
         }
 
+        _tickCount++;
         double maxH = Math.Max(20, _vuPanel.Bounds.Height - 10);
         if (_config.Kind == SourceKind.Omt)
         {
@@ -501,14 +520,68 @@ public sealed class MacSlotControl : UserControl, IDisposable
             double r = Math.Clamp((_omtEngine.PeakRightDb + 60.0) / 60.0, 0.02, 1.0);
             _vuLeftBar.Height = l * maxH;
             _vuRightBar.Height = r * maxH;
-            SetStatus(_omtEngine.IsConnected ? "⚡ OMT" : "⚠ OFFLINE", _omtEngine.IsConnected ? "#0891B2" : "#DC2626", _omtEngine.StatsText);
+            if (_omtEngine.IsConnected)
+            {
+                _reconnectAttempts = 0;
+                SetStatus("⚡ OMT", "#0891B2", _omtEngine.StatsText);
+            }
+            else
+            {
+                SetStatus("⚠ OFFLINE", "#DC2626", _omtEngine.StatsText);
+                TryAutoReconnect();
+            }
+        }
+        else if (_config.Kind is SourceKind.Srt or SourceKind.Rtmp or SourceKind.Hls)
+        {
+            if (_mpvSession != null && _mpvSession.Process.HasExited)
+            {
+                MacMpvHelper.StopSession(ref _mpvSession);
+                _placeholderTitle.Text = $"{_config.PlatformLabel} mpv 종료됨";
+                SetStatus("⚠ OFFLINE", "#DC2626", "연결 끊김 — ↻ 또는 자동 재연결");
+                _vuLeftBar.Height = 2;
+                _vuRightBar.Height = 2;
+                TryAutoReconnect();
+            }
+            else if (_mpvSession != null)
+            {
+                _reconnectAttempts = 0;
+            }
         }
         else if (_config.Kind is SourceKind.Web or SourceKind.Local)
         {
+            // Periodically re-apply audio mute/gain, crop, and hover-lock JS so newly loaded pages stay in sync
+            if (_tickCount % 5 == 0)
+                _webHost.SyncPeriodicState();
+
             double v = _isAudioActive ? (0.35 + _rng.NextDouble() * 0.45) : (0.15 + _rng.NextDouble() * 0.25);
             _vuLeftBar.Height = v * maxH;
             _vuRightBar.Height = Math.Clamp(v + (_rng.NextDouble() * 0.1 - 0.05), 0.02, 1.0) * maxH;
         }
+    }
+
+    private void TryAutoReconnect()
+    {
+        if (_settings.AutoReconnectSeconds <= 0 || _reconnectAttempts >= 10) return;
+        int mult = _reconnectAttempts < 3 ? 1 : (_reconnectAttempts < 6 ? 2 : 4);
+        double waitSec = Math.Min(60, Math.Max(1, _settings.AutoReconnectSeconds) * mult);
+        if ((DateTime.UtcNow - _lastReconnectUtc).TotalSeconds < waitSec) return;
+        _lastReconnectUtc = DateTime.UtcNow;
+        _reconnectAttempts++;
+        int savedAttempt = _reconnectAttempts;
+        LoadSource();
+        _reconnectAttempts = savedAttempt;
+    }
+
+    private static string DetectWebLabel(string url)
+    {
+        var low = url.ToLowerInvariant();
+        if (low.Contains("youtube.com") || low.Contains("youtu.be")) return "YouTube";
+        if (low.Contains("twitch.tv")) return "Twitch";
+        if (low.Contains("sooplive") || low.Contains("afreecatv")) return "SOOP";
+        if (low.Contains("kick.com")) return "Kick";
+        if (low.Contains("x.com") || low.Contains("twitter.com")) return "X";
+        if (low.Contains("facebook.com") || low.Contains("fb.watch")) return "Facebook";
+        return "Web";
     }
 
     public void Dispose()
@@ -516,7 +589,7 @@ public sealed class MacSlotControl : UserControl, IDisposable
         if (_disposed) return;
         _disposed = true;
         _timer.Stop();
-        MacMpvHelper.StopProcess(ref _externalMpvProc);
+        MacMpvHelper.StopSession(ref _mpvSession);
         _omtEngine.Dispose();
     }
 }

@@ -11,7 +11,8 @@ public enum SourceKind
     Ndi,
     Srt,
     Rtmp,
-    Local
+    Local,
+    Hls
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
@@ -20,11 +21,12 @@ public enum LayoutMode
     Grid2x2,
     Grid3x3,
     Top2Bottom5,
-    // Legacy values retained only for safe deserialization of older presets/settings
+    // Legacy / mobile values retained for seamless cross-platform JSON import
     Top2Bottom4,
     Grid1x1,
     Main1Plus5,
-    Main1Plus7
+    Main1Plus7,
+    Top1Bottom2
 }
 
 public class SlotConfig

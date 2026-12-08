@@ -56,7 +56,7 @@ struct VlcSlotView: UIViewRepresentable {
         private var reconnectAttempts = 0
         private var reconnectTimer: Timer?
         private var statsTimer: Timer?
-        private var lastFrameTick = Date()
+        private var streamStartDate = Date.distantPast
         private var isMuted = true
         private var volumeGain = 100
 
@@ -110,11 +110,10 @@ struct VlcSlotView: UIViewRepresentable {
             }
 
             let media = VLCMedia(url: mediaUrl)
+            let cacheMs = max(120, config.srtLatencyMs)
             var options: [String: Any] = [
-                "network-caching": max(80, config.srtLatencyMs),
-                "clock-jitter": 0,
-                "clock-synchro": 0,
-                "videotoolbox": true
+                "network-caching": cacheMs,
+                "live-caching": cacheMs
             ]
 
             if config.kind == .srt {
@@ -133,6 +132,7 @@ struct VlcSlotView: UIViewRepresentable {
             media.addOptions(options)
             player.media = media
             applyAudio(unmuted: !isMuted, gain: volumeGain)
+            streamStartDate = Date()
             player.play()
 
             let encPrefix = (config.kind == .srt && !config.srtPassphrase.isEmpty) ? "🔒 " : ""
@@ -160,7 +160,7 @@ struct VlcSlotView: UIViewRepresentable {
                 let resStr = (size.width > 0 && size.height > 0) ? "\(Int(size.width))x\(Int(size.height))" : "VideoToolbox"
                 let text = String(format: "%@%@ | %.1f Mbps | Drop %d", encTag, resStr, max(0, mbps), lost)
                 onStatusChanged("● LIVE", text, false)
-            } else if state == .error || state == .ended || state == .stopped {
+            } else if state == .error || state == .ended || (state == .stopped && Date().timeIntervalSince(streamStartDate) > 5.0) {
                 scheduleReconnect()
             }
             #endif

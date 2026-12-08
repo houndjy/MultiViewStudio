@@ -36,6 +36,11 @@ public sealed class MacMainWindow : Window
     private DateTime _onAirLastTickUtc;
 
     private readonly ComboBox _presetCombo;
+    private readonly Button _saveBtn;
+    private readonly Button _addPresetBtn;
+    private readonly Button _muteBtn;
+    private readonly Button _syncBtn;
+    private readonly Button _newWinBtn;
     private readonly Border _audioPill;
     private readonly TextBlock _audioText;
     private readonly Button _themeBtn;
@@ -100,11 +105,11 @@ public sealed class MacMainWindow : Window
             }
         };
 
-        var saveBtn = new Button { Content = "저장" };
-        saveBtn.Click += (_, _) => { SaveAll(); ShowToast($"프리셋 '{_currentPreset.Name}' 저장됨"); };
+        _saveBtn = new Button { Content = "저장" };
+        _saveBtn.Click += (_, _) => { SaveAll(); ShowToast(T($"프리셋 '{_currentPreset.Name}' 저장됨", $"Saved preset '{_currentPreset.Name}'")); };
 
-        var addPresetBtn = new Button { Content = "+ 프리셋" };
-        addPresetBtn.Click += (_, _) =>
+        _addPresetBtn = new Button { Content = "+ 프리셋" };
+        _addPresetBtn.Click += (_, _) =>
         {
             var np = new PresetProfile { Name = $"프리셋 {_presets.Count + 1}", Layout = _layout, Slots = _currentPreset.Slots.Select(s => s.Clone()).ToList() };
             np.EnsureNineSlots();
@@ -125,8 +130,8 @@ public sealed class MacMainWindow : Window
         _audioText = new TextBlock { Text = "🔇 전체 음소거", FontSize = 12, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
         _audioPill = new Border { BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(5), Padding = new Thickness(8, 4), Child = _audioText };
 
-        var muteBtn = new Button { Content = "음소거", Padding = new Thickness(7, 4) };
-        muteBtn.Click += (_, _) => MuteAll();
+        _muteBtn = new Button { Content = "음소거", Padding = new Thickness(7, 4) };
+        _muteBtn.Click += (_, _) => MuteAll();
         _statsBtn = new Button { Content = "통계", Padding = new Thickness(7, 4) };
         _statsBtn.Click += (_, _) => ToggleStats();
         _cleanBtn = new Button { Content = "클린", Padding = new Thickness(7, 4) };
@@ -135,10 +140,10 @@ public sealed class MacMainWindow : Window
         _hoverLockBtn.Click += (_, _) => ToggleHoverLock();
         _fullBtn = new Button { Content = "⛶ 전체", Padding = new Thickness(7, 4) };
         _fullBtn.Click += (_, _) => ToggleFullscreen();
-        var syncBtn = new Button { Content = "동기화", Padding = new Thickness(7, 4) };
-        syncBtn.Click += (_, _) => SyncAll();
-        var newWinBtn = new Button { Content = "+ 창", Padding = new Thickness(7, 4) };
-        newWinBtn.Click += (_, _) => new MacMainWindow(isSecondary: true).Show();
+        _syncBtn = new Button { Content = "동기화", Padding = new Thickness(7, 4) };
+        _syncBtn.Click += (_, _) => SyncAll();
+        _newWinBtn = new Button { Content = "+ 창", Padding = new Thickness(7, 4) };
+        _newWinBtn.Click += (_, _) => new MacMainWindow(isSecondary: true).Show();
         _pinBtn = new Button { Content = "📌", Padding = new Thickness(7, 4) };
         ToolTip.SetTip(_pinBtn, "항상 위에 고정");
         _pinBtn.Click += (_, _) => { _settings.AlwaysOnTop = !_settings.AlwaysOnTop; Topmost = _settings.AlwaysOnTop; UpdateToolbarVisuals(); SaveAll(); };
@@ -166,7 +171,7 @@ public sealed class MacMainWindow : Window
             {
                 new Border { Width = 26, Height = 26, CornerRadius = new CornerRadius(6), Background = Brush.Parse("#2563EB"), Child = new TextBlock { Text = "MV", Foreground = Brushes.White, FontWeight = FontWeight.Bold, FontSize = 11, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } },
                 new TextBlock { Text = "MultiView", FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0) },
-                _presetCombo, saveBtn, addPresetBtn, layoutBar
+                _presetCombo, _saveBtn, _addPresetBtn, layoutBar
             }
         };
 
@@ -235,7 +240,7 @@ public sealed class MacMainWindow : Window
             Orientation = Orientation.Horizontal,
             Spacing = 3,
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { _audioPill, muteBtn, _hoverLockBtn, _statsBtn, _cleanBtn, _fullBtn, syncBtn, newWinBtn, _pinBtn, _themeBtn, _settingsBtn }
+            Children = { _audioPill, _muteBtn, _hoverLockBtn, _statsBtn, _cleanBtn, _fullBtn, _syncBtn, _newWinBtn, _pinBtn, _themeBtn, _settingsBtn }
         };
 
         var topGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
@@ -306,6 +311,7 @@ public sealed class MacMainWindow : Window
             BindPresets();
             BindAllSlots();
             RebuildGrid();
+            ApplyLanguage();
             UpdateToolbarVisuals();
             UpdateAudioPill();
             if (!_isSecondary && _settings.EnableHttpApi) StartHttpApi();
@@ -443,7 +449,45 @@ public sealed class MacMainWindow : Window
         RebuildGrid();
     }
 
-    private void SetLayout(LayoutMode m) { _layout = NormalizeLayout(m); _maximizedIdx = null; RebuildGrid(); UpdateToolbarVisuals(); SaveAll(); }
+    private string T(string ko, string en) => string.Equals(_settings.Language, "en", StringComparison.OrdinalIgnoreCase) ? en : ko;
+
+    private void ApplyLanguage()
+    {
+        _saveBtn.Content = T("저장", "Save");
+        _addPresetBtn.Content = T("+ 프리셋", "+ Preset");
+        _muteBtn.Content = T("음소거", "Mute");
+        _statsBtn.Content = T("통계", "Stats");
+        _cleanBtn.Content = T("클린", "Clean");
+        _fullBtn.Content = T("⛶ 전체", "⛶ Full");
+        _syncBtn.Content = T("동기화", "Sync");
+        _newWinBtn.Content = T("+ 창", "+ Win");
+        _settingsBtn.Content = T("⚙ 설정", "⚙ Set");
+        UpdateToolbarVisuals();
+        UpdateAudioPill();
+    }
+
+    private static int GetVisibleCount(LayoutMode m) => NormalizeLayout(m) switch
+    {
+        LayoutMode.Grid2x2 => 4,
+        LayoutMode.Top2Bottom5 => 7,
+        _ => 9
+    };
+
+    private void SetLayout(LayoutMode m)
+    {
+        _layout = NormalizeLayout(m);
+        _maximizedIdx = null;
+        int visible = GetVisibleCount(_layout);
+        if (_activeAudio.RemoveWhere(i => i >= visible) > 0)
+        {
+            for (int i = visible; i < 9; i++)
+                _slots[i].UpdateFlags(_settings, false, false);
+        }
+        RebuildGrid();
+        UpdateToolbarVisuals();
+        UpdateAudioPill();
+        SaveAll();
+    }
     private void SelectPreset(PresetProfile p, bool refreshComboItems = true)
     {
         _currentPreset = p;
@@ -495,10 +539,11 @@ public sealed class MacMainWindow : Window
             }
             else
             {
+                ApplyLanguage();
                 RefreshSlotFlags();
                 SaveAll();
             }
-            ShowToast("환경 설정이 적용되었습니다");
+            ShowToast(T("환경 설정이 적용되었습니다", "Settings applied"));
         }
     }
 
@@ -511,7 +556,7 @@ public sealed class MacMainWindow : Window
         SetAccentState(_timerBtn, _onAirTimerRunning);
         SetAccentState(_statsBtn, _settings.ShowStatsOverlay);
         SetAccentState(_cleanBtn, _settings.CleanView);
-        _hoverLockBtn.Content = _settings.HoverLock ? "🔒 잠금 ON" : "🔓 잠금 OFF";
+        _hoverLockBtn.Content = _settings.HoverLock ? T("🔒 잠금 ON", "🔒 Lock ON") : T("🔓 잠금 OFF", "🔓 Lock OFF");
         SetAccentState(_hoverLockBtn, _settings.HoverLock);
         SetAccentState(_fullBtn, _isFullscreen);
         SetAccentState(_pinBtn, _settings.AlwaysOnTop);
@@ -522,7 +567,7 @@ public sealed class MacMainWindow : Window
     {
         if (_activeAudio.Count == 0)
         {
-            _audioText.Text = "🔇 전체 음소거";
+            _audioText.Text = T("🔇 전체 음소거", "🔇 All Muted");
             _audioPill.BorderBrush = Brush.Parse("#475569");
         }
         else if (_activeAudio.Count == 1)

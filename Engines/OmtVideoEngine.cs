@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -33,6 +34,9 @@ public sealed class OmtVideoEngine : IDisposable
     public bool IsConnected { get; private set; }
     public bool IsCurrentFrameBlack { get; private set; }
     public volatile bool BlackDetectionEnabled;
+    public volatile int MaxRenderFps;
+    private long _lastRenderTick;
+    private int _renderInFlight;
     public long ReceivedVideoFrames { get; private set; }
     public string StatsText { get; private set; } = "OMT 연결 대기";
 
@@ -151,39 +155,56 @@ public sealed class OmtVideoEngine : IDisposable
         else
             IsCurrentFrameBlack = false;
 
-        // Copy frame buffer off the receive thread before handing to UI thread
-        var managedCopy = new byte[copyBytes];
+        int maxFps = MaxRenderFps;
+        if (maxFps > 0)
+        {
+            long nowTick = Environment.TickCount64;
+            if (nowTick - _lastRenderTick < (1000 / maxFps)) return;
+            _lastRenderTick = nowTick;
+        }
+        if (Interlocked.CompareExchange(ref _renderInFlight, 1, 0) != 0) return;
+
+        // Rent pooled buffer off the receive thread before handing to UI thread (zero per-frame GC churn)
+        var managedCopy = ArrayPool<byte>.Shared.Rent(copyBytes);
         Marshal.Copy(frame.Data, managedCopy, 0, copyBytes);
 
         _targetImage.Dispatcher.BeginInvoke(() =>
         {
-            if (_disposed) return;
-            if (_bitmap == null || _bitmap.PixelWidth != w || _bitmap.PixelHeight != h)
-            {
-                _bitmap = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgra32, null);
-                _targetImage.Source = _bitmap;
-            }
-
-            _bitmap.Lock();
             try
             {
-                int dstStride = _bitmap.BackBufferStride;
-                int rowBytes = Math.Min(srcStride, dstStride);
-                byte* dstPtr = (byte*)_bitmap.BackBuffer;
-                fixed (byte* srcBase = managedCopy)
+                if (_disposed) return;
+                if (_bitmap == null || _bitmap.PixelWidth != w || _bitmap.PixelHeight != h)
                 {
-                    for (int y = 0; y < h; y++)
-                    {
-                        int srcOff = y * srcStride;
-                        if (srcOff + rowBytes > managedCopy.Length) break;
-                        Buffer.MemoryCopy(srcBase + srcOff, dstPtr + (y * dstStride), dstStride, rowBytes);
-                    }
+                    _bitmap = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgra32, null);
+                    _targetImage.Source = _bitmap;
                 }
-                _bitmap.AddDirtyRect(new Int32Rect(0, 0, w, h));
+
+                _bitmap.Lock();
+                try
+                {
+                    int dstStride = _bitmap.BackBufferStride;
+                    int rowBytes = Math.Min(srcStride, dstStride);
+                    byte* dstPtr = (byte*)_bitmap.BackBuffer;
+                    fixed (byte* srcBase = managedCopy)
+                    {
+                        for (int y = 0; y < h; y++)
+                        {
+                            int srcOff = y * srcStride;
+                            if (srcOff + rowBytes > copyBytes) break;
+                            Buffer.MemoryCopy(srcBase + srcOff, dstPtr + (y * dstStride), dstStride, rowBytes);
+                        }
+                    }
+                    _bitmap.AddDirtyRect(new Int32Rect(0, 0, w, h));
+                }
+                finally
+                {
+                    _bitmap.Unlock();
+                }
             }
             finally
             {
-                _bitmap.Unlock();
+                ArrayPool<byte>.Shared.Return(managedCopy);
+                Interlocked.Exchange(ref _renderInFlight, 0);
             }
         });
     }

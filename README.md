@@ -92,6 +92,10 @@ Download the latest release from [GitHub Releases](https://github.com/houndjy/Mu
   ```bash
   brew install mpv
   ```
+* **macOS Settings & Presets Storage / Reset**: User presets and settings persist across updates in `~/Library/Application Support/MultiViewStudio/` (`presets.json`, `settings.json`). To reset old presets back to factory defaults:
+  ```bash
+  rm -rf ~/Library/Application\ Support/MultiViewStudio/presets.json
+  ```
 
 ### iPhone & iPad (`MultiViewStudio-iOS-Unsigned.ipa`) — Personal / Internal Sideload
 * Native SwiftUI Universal iOS 16+ / iPadOS app with Web streaming (`WKWebView` + one-click Crop `✂`), **SRT / RTMP** (VideoToolbox via `MobileVLCKit`), **HLS**, **Local Video**, `2×2` / `3×3` / `2+5` / `1+2` layouts, Touch Lock, Live Clock & Timer, and **Desktop Preset JSON Import/Export**.
@@ -139,4 +143,8 @@ Download the latest release from [GitHub Releases](https://github.com/houndjy/Mu
   xattr -cr MultiViewStudio.app
   ```
   *(SRT/RTMP 재생 시 `brew install mpv` 추가 설치 권장)*
+  * **macOS 설정·프리셋 저장 경로 및 초기화**: 이전 버전의 프리셋·설정은 업데이트 후에도 `~/Library/Application Support/MultiViewStudio/` (`presets.json`, `settings.json`)에 유지됩니다. 기본 프리셋으로 초기화하려면 앱 종료 후 아래 명령어를 실행하세요:
+    ```bash
+    rm -rf ~/Library/Application\ Support/MultiViewStudio/presets.json
+    ```
 * **iPhone / iPad (`MultiViewStudio-iOS-Unsigned.ipa`, 개인·내부용)**: Windows/macOS에서 **Sideloadly** 또는 **AltStore / SideStore**에 본인 Apple ID로 서명하여 설치할 수 있습니다. *(유튜브·트위치·SOOP 웹 크롭, SRT/RTMP VideoToolbox, HLS, 로컬 영상, 데스크톱 프리셋 JSON 가져오기 지원)*

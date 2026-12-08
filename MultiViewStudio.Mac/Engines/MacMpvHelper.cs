@@ -1,12 +1,20 @@
 using System.Diagnostics;
+using System.Net.Sockets;
 using System.Text;
 
 namespace MultiViewStudio.Mac.Engines;
 
+public sealed class MacMpvSession
+{
+    public required Process Process { get; init; }
+    public required string IpcSocketPath { get; init; }
+}
+
 /// <summary>
 /// Launches SRT / RTMP streams via mpv (VideoToolbox accelerated) on macOS.
-/// Passes the stream URI through a 0600 temporary playlist file (never via CLI args so passphrases are never exposed)
-/// and supervises the child process so parent exit/crash/kill terminates mpv cleanly without orphans.
+/// Passes the stream URI through a 0600 temporary .m3u playlist file (never via CLI args so passphrases are never exposed),
+/// enables --load-unsafe-playlists so mpv accepts srt:// and rtmp:// URLs inside playlists,
+/// exposes a private UNIX IPC socket for live mute/volume sync, and supervises the child process to avoid orphans.
 /// </summary>
 public static class MacMpvHelper
 {
@@ -36,7 +44,7 @@ public static class MacMpvHelper
         return candidates.Any(File.Exists);
     }
 
-    public static Process? LaunchExternalMpvPlayer(string url, string title, bool muted, int volume)
+    public static MacMpvSession? LaunchExternalMpvPlayer(string url, string title, bool muted, int volume)
     {
         var bin = FindMpvBinary();
         if (bin == null || string.IsNullOrWhiteSpace(url)) return null;
@@ -44,10 +52,11 @@ public static class MacMpvHelper
         EnsureExitHook();
 
         string? tempPlaylist = null;
+        string ipcPath = Path.Combine(Path.GetTempPath(), $"mv_mpv_{Guid.NewGuid():N}.sock");
         try
         {
-            // Write URI to a private 0600 temporary playlist file so passphrase/streamid never appear in ps/Activity Monitor CLI
-            tempPlaylist = Path.Combine(Path.GetTempPath(), $"mv_srt_{Guid.NewGuid():N}.m3u8");
+            // Use .m3u (NOT .m3u8 which mpv treats as HLS) with 0600 permissions so passphrase/streamid never appear in ps/Activity Monitor CLI
+            tempPlaylist = Path.Combine(Path.GetTempPath(), $"mv_srt_{Guid.NewGuid():N}.m3u");
             if (OperatingSystem.IsMacOS() || OperatingSystem.IsLinux())
             {
                 using var fs = new FileStream(tempPlaylist, new FileStreamOptions
@@ -58,27 +67,30 @@ public static class MacMpvHelper
                     UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
                 });
                 using var sw = new StreamWriter(fs, new UTF8Encoding(false));
+                sw.WriteLine("#EXTM3U");
                 sw.WriteLine(url.Trim());
             }
             else
             {
-                File.WriteAllText(tempPlaylist, url.Trim(), new UTF8Encoding(false));
+                File.WriteAllText(tempPlaylist, "#EXTM3U\n" + url.Trim() + "\n", new UTF8Encoding(false));
             }
 
             string safeTitle = (title ?? "MultiView").Replace("\"", "'").Replace("$", "").Replace("`", "");
             int parentPid = Environment.ProcessId;
+            int clampedVol = Math.Clamp(volume, 0, 200);
 
             ProcessStartInfo psi;
             if (OperatingSystem.IsMacOS())
             {
                 // Parent-PID watchdog ensures mpv is terminated even if MultiViewStudio crashes or is SIGKILLed;
-                // playlist file is shredded immediately after mpv opens it.
+                // playlist file is shredded shortly after mpv opens it; --load-unsafe-playlists allows srt:// & rtmp:// entries.
                 string script =
-                    $"\"{bin}\" --hwdec=videotoolbox --profile=low-latency --title=\"{safeTitle}\" " +
-                    $"--mute={(muted ? "yes" : "no")} --volume={Math.Clamp(volume, 0, 200)} --playlist=\"{tempPlaylist}\" & " +
-                    $"MP=$!; (sleep 2; rm -f \"{tempPlaylist}\") & " +
+                    $"\"{bin}\" --hwdec=videotoolbox --profile=low-latency --cache=no --force-window=yes --load-unsafe-playlists " +
+                    $"--input-ipc-server=\"{ipcPath}\" --title=\"{safeTitle}\" " +
+                    $"--mute={(muted ? "yes" : "no")} --volume={clampedVol} --playlist=\"{tempPlaylist}\" & " +
+                    $"MP=$!; (sleep 3; rm -f \"{tempPlaylist}\") & " +
                     $"while kill -0 {parentPid} 2>/dev/null && kill -0 $MP 2>/dev/null; do sleep 1; done; " +
-                    $"kill $MP 2>/dev/null; rm -f \"{tempPlaylist}\"";
+                    $"kill $MP 2>/dev/null; rm -f \"{tempPlaylist}\" \"{ipcPath}\"";
 
                 psi = new ProcessStartInfo
                 {
@@ -98,9 +110,13 @@ public static class MacMpvHelper
                 };
                 psi.ArgumentList.Add("--hwdec=videotoolbox");
                 psi.ArgumentList.Add("--profile=low-latency");
+                psi.ArgumentList.Add("--cache=no");
+                psi.ArgumentList.Add("--force-window=yes");
+                psi.ArgumentList.Add("--load-unsafe-playlists");
+                psi.ArgumentList.Add($"--input-ipc-server={ipcPath}");
                 psi.ArgumentList.Add($"--title={safeTitle}");
                 psi.ArgumentList.Add($"--mute={(muted ? "yes" : "no")}");
-                psi.ArgumentList.Add($"--volume={Math.Clamp(volume, 0, 200)}");
+                psi.ArgumentList.Add($"--volume={clampedVol}");
                 psi.ArgumentList.Add($"--playlist={tempPlaylist}");
             }
 
@@ -108,22 +124,50 @@ public static class MacMpvHelper
             if (proc != null)
             {
                 lock (TrackLock) { ActiveProcesses.Add(proc); }
-                return proc;
+                return new MacMpvSession { Process = proc, IpcSocketPath = ipcPath };
             }
         }
         catch
         {
             if (tempPlaylist != null) try { File.Delete(tempPlaylist); } catch { }
+            try { File.Delete(ipcPath); } catch { }
         }
         return null;
     }
 
-    public static void StopProcess(ref Process? proc)
+    public static void SendAudioState(MacMpvSession? session, bool muted, int volume)
     {
-        var p = proc;
-        proc = null;
-        if (p == null) return;
+        if (session == null || string.IsNullOrWhiteSpace(session.IpcSocketPath)) return;
+        try
+        {
+            if (session.Process.HasExited || !File.Exists(session.IpcSocketPath)) return;
+            int clampedVol = Math.Clamp(volume, 0, 200);
+            string payload =
+                $"{{\"command\":[\"set_property\",\"mute\",{(muted ? "true" : "false")}]}}\n" +
+                $"{{\"command\":[\"set_property\",\"volume\",{clampedVol}]}}\n";
+            var bytes = Encoding.UTF8.GetBytes(payload);
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    using var sock = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+                    sock.SendTimeout = 400;
+                    sock.Connect(new UnixDomainSocketEndPoint(session.IpcSocketPath));
+                    sock.Send(bytes);
+                }
+                catch { }
+            });
+        }
+        catch { }
+    }
 
+    public static void StopSession(ref MacMpvSession? session)
+    {
+        var s = session;
+        session = null;
+        if (s == null) return;
+
+        var p = s.Process;
         lock (TrackLock) { ActiveProcesses.Remove(p); }
         try
         {
@@ -132,6 +176,7 @@ public static class MacMpvHelper
         }
         catch { }
         try { p.Dispose(); } catch { }
+        try { if (File.Exists(s.IpcSocketPath)) File.Delete(s.IpcSocketPath); } catch { }
     }
 
     private static void EnsureExitHook()

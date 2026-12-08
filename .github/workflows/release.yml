@@ -136,8 +136,8 @@ jobs:
             <key>CFBundleName</key><string>MultiView Studio</string>
             <key>CFBundleDisplayName</key><string>MultiView Studio</string>
             <key>CFBundleIdentifier</key><string>com.multiviewstudio.mac</string>
-            <key>CFBundleVersion</key><string>1.0.8</string>
-            <key>CFBundleShortVersionString</key><string>1.0.8</string>
+            <key>CFBundleVersion</key><string>1.0.9</string>
+            <key>CFBundleShortVersionString</key><string>1.0.9</string>
             <key>CFBundleExecutable</key><string>MultiViewStudio</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>LSMinimumSystemVersion</key><string>12.0</string>

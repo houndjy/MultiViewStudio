@@ -1,15 +1,17 @@
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using MultiViewStudio.Models;
 
 namespace MultiViewStudio.Services;
 
 public static class PresetService
 {
-    private static readonly JsonSerializerOptions JsonOpts = new()
+    public static readonly JsonSerializerOptions JsonOpts = new()
     {
         WriteIndented = true,
-        PropertyNameCaseInsensitive = true
+        PropertyNameCaseInsensitive = true,
+        Converters = { new JsonStringEnumConverter(allowIntegerValues: true) }
     };
 
     private static string SettingsPath => Path.Combine(EmbeddedRuntimeExtractor.AppDataRoot, "settings.json");

@@ -5,6 +5,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using MultiViewStudio.Mac.Models;
+using MultiViewStudio.Mac.Services;
 
 namespace MultiViewStudio.Mac.Views;
 
@@ -99,7 +100,7 @@ public sealed class MacSettingsDialog : Window
                         return c;
                     }).ToList()
                 };
-                File.WriteAllText(path, JsonSerializer.Serialize(safe, new JsonSerializerOptions { WriteIndented = true }));
+                File.WriteAllText(path, JsonSerializer.Serialize(safe, MacPresetService.JsonOpts));
             }
         };
 
@@ -116,7 +117,7 @@ public sealed class MacSettingsDialog : Window
             {
                 try
                 {
-                    var p = JsonSerializer.Deserialize<PresetProfile>(File.ReadAllText(path), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                    var p = JsonSerializer.Deserialize<PresetProfile>(File.ReadAllText(path), MacPresetService.JsonOpts);
                     if (p != null)
                     {
                         p.EnsureNineSlots();

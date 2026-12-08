@@ -63,7 +63,8 @@ public static class ProcessAudioMeterService
                 {
                     try
                     {
-                        var pname = Process.GetProcessById(pid).ProcessName;
+                        using var proc = Process.GetProcessById(pid);
+                        var pname = proc.ProcessName;
                         if (pname.Contains("webview2", StringComparison.OrdinalIgnoreCase))
                         {
                             webL = Math.Max(webL, l);

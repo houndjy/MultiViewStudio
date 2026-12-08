@@ -3,10 +3,10 @@ using System.Text.Json.Serialization;
 namespace MultiViewStudio.Mac.Models;
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
-public enum SourceKind { Empty, Web, Omt, Srt, Rtmp, Local }
+public enum SourceKind { Empty, Web, Omt, Ndi, Srt, Rtmp, Local, Hls }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]
-public enum LayoutMode { Grid2x2, Grid3x3, Top2Bottom5, Top2Bottom4, Grid1x1, Main1Plus5, Main1Plus7 }
+public enum LayoutMode { Grid2x2, Grid3x3, Top2Bottom5, Top2Bottom4, Grid1x1, Main1Plus5, Main1Plus7, Top1Bottom2 }
 
 public class SlotConfig
 {

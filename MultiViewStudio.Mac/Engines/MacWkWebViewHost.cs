@@ -33,6 +33,7 @@ public sealed class MacWkWebViewHost : NativeControlHost
     private IntPtr _wkWebView;
     private string? _pendingUrl;
     private string? _pendingLocalFile;
+    private string? _tempLocalHtml;
     private bool _isMuted = true;
     private int _gain = 100;
     private bool _cropEnabled;
@@ -135,6 +136,7 @@ public sealed class MacWkWebViewHost : NativeControlHost
             try { SendPtr(wv, sel_registerName("stopLoading")); } catch { }
             try { SendPtr(wv, sel_registerName("release")); } catch { }
         }
+        CleanupTempLocalHtml();
         base.DestroyNativeControlCore(control);
     }
 
@@ -176,18 +178,39 @@ public sealed class MacWkWebViewHost : NativeControlHost
     {
         try
         {
+            CleanupTempLocalHtml();
             var fileUri = new Uri(filePath).AbsoluteUri;
-            var dirUri = new Uri(Path.GetDirectoryName(filePath) ?? "/").AbsoluteUri;
             var html = $$"""
                 <!DOCTYPE html><html><body style="margin:0;background:#000;overflow:hidden;display:flex;align-items:center;justify-content:center;width:100vw;height:100vh;">
-                <video id="mv_local_vid" src="{{fileUri}}" autoplay loop playsinline style="width:100%;height:100%;object-fit:contain;"></video>
+                <video id="mv_local_vid" src="{{fileUri}}" autoplay loop playsinline muted style="width:100%;height:100%;object-fit:contain;"></video>
                 </body></html>
                 """;
-            var baseUrl = SendPtr(objc_getClass("NSURL"), sel_registerName("URLWithString:"), CreateNSString(dirUri));
-            SendPtr(_wkWebView, sel_registerName("loadHTMLString:baseURL:"), CreateNSString(html), baseUrl);
+            // Modern macOS WKWebView blocks file:// media inside loadHTMLString; use loadFileURL:allowingReadAccessToURL:
+            _tempLocalHtml = Path.Combine(Path.GetTempPath(), $"mv_local_{Guid.NewGuid():N}.html");
+            File.WriteAllText(_tempLocalHtml, html, System.Text.Encoding.UTF8);
+
+            var nsUrlCls = objc_getClass("NSURL");
+            var htmlFileUrl = SendPtr(nsUrlCls, sel_registerName("fileURLWithPath:"), CreateNSString(_tempLocalHtml));
+            var readAccessUrl = SendPtr(nsUrlCls, sel_registerName("fileURLWithPath:"), CreateNSString("/"));
+            SendPtr(_wkWebView, sel_registerName("loadFileURL:allowingReadAccessToURL:"), htmlFileUrl, readAccessUrl);
             ApplyAudioAndCrop();
         }
         catch { }
+    }
+
+    private void CleanupTempLocalHtml()
+    {
+        if (!string.IsNullOrWhiteSpace(_tempLocalHtml))
+        {
+            try { if (File.Exists(_tempLocalHtml)) File.Delete(_tempLocalHtml); } catch { }
+            _tempLocalHtml = null;
+        }
+    }
+
+    public void SyncPeriodicState()
+    {
+        if (_wkWebView != IntPtr.Zero && OperatingSystem.IsMacOS())
+            ApplyAudioAndCrop();
     }
 
     public void GoBack()

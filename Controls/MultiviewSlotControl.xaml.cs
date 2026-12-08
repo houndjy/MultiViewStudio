@@ -39,6 +39,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
     private readonly DispatcherTimer _pollTimer;
     private long _lastFrameCount;
     private DateTime _lastFrameChangeUtc = DateTime.UtcNow;
+    private DateTime _lastSourceLoadUtc = DateTime.MinValue;
     private DateTime _lastReconnectAttemptUtc = DateTime.MinValue;
     private int _reconnectAttempts;
     private bool _reconnectExhausted;
@@ -108,6 +109,9 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         ApplyAudioState();
         if (_config.Kind == SourceKind.Web && _webInitialized)
             _ = WebView2SharedEnvironment.ApplyHoverLockAsync(WebPlayer, _settings.HoverLock);
+        int maxFps = (_settings.LimitMultiViewFpsTo30 && !_isMaximized) ? 30 : 0;
+        if (_omtEngine != null) _omtEngine.MaxRenderFps = maxFps;
+        if (_ndiEngine != null) _ndiEngine.MaxRenderFps = maxFps;
         _mpvHost?.ApplySettings(settings);
     }
 
@@ -297,6 +301,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         PlaceholderPanel.Visibility = Visibility.Collapsed;
         _lastFrameCount = 0;
         _lastFrameChangeUtc = DateTime.UtcNow;
+        _lastSourceLoadUtc = DateTime.UtcNow;
         CloseActiveBlackEvent();
         CloseActiveSilenceEvent();
         _eofHandled = false;
@@ -317,6 +322,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
                 OmtImage.Visibility = Visibility.Visible;
                 _omtEngine ??= new OmtVideoEngine(OmtImage);
                 _omtEngine.BlackDetectionEnabled = blackEnabled;
+                _omtEngine.MaxRenderFps = (_settings.LimitMultiViewFpsTo30 && !_isMaximized) ? 30 : 0;
                 _omtEngine.SetAudioState(_isAudioActive, _config.VolumeGain, _settings.AudioOutputDeviceId);
                 _omtEngine.Start(_config.Url, _config.OmtPreviewQuality || _settings.PreferOmtPreviewStream, _settings.AudioOutputDeviceId);
                 SetStatusPill("OMT", "#0891B2", "OMT connecting...");
@@ -326,6 +332,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
                 OmtImage.Visibility = Visibility.Visible;
                 _ndiEngine ??= new NdiVideoEngine(OmtImage);
                 _ndiEngine.BlackDetectionEnabled = blackEnabled;
+                _ndiEngine.MaxRenderFps = (_settings.LimitMultiViewFpsTo30 && !_isMaximized) ? 30 : 0;
                 _ndiEngine.SetAudioState(_isAudioActive, _config.VolumeGain, _settings.AudioOutputDeviceId);
                 _ndiEngine.Start(_config.Url, _config.NdiLowBandwidth || _settings.PreferNdiLowBandwidth, _settings.AudioOutputDeviceId);
                 SetStatusPill("NDI", "#0EA5E9", "NDI connecting...");
@@ -333,6 +340,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
 
             case SourceKind.Srt:
             case SourceKind.Rtmp:
+            case SourceKind.Hls:
             case SourceKind.Local:
                 MpvContainer.Visibility = Visibility.Visible;
                 if (_mpvHost == null)
@@ -589,7 +597,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
                 TryAutoReconnect();
             }
         }
-        else if (_config.Kind is SourceKind.Srt or SourceKind.Rtmp or SourceKind.Local && _mpvHost != null)
+        else if (_config.Kind is SourceKind.Srt or SourceKind.Rtmp or SourceKind.Hls or SourceKind.Local && _mpvHost != null)
         {
             var (pos, dur, idle, paused, eof, stats, frames) = _mpvHost.PollStats();
             if (_config.Kind == SourceKind.Local)
@@ -632,7 +640,17 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
             else
             {
                 bool srtErr = _config.Kind == SourceKind.Srt && !string.IsNullOrWhiteSpace(_mpvHost.SrtLastError) && !_mpvHost.IsSrtBridgeConnected;
-                if (idle || srtErr)
+                double sinceLoadSec = (DateTime.UtcNow - _lastSourceLoadUtc).TotalSeconds;
+                bool inStartupGrace = idle && !srtErr && sinceLoadSec < 6.0;
+                if (inStartupGrace)
+                {
+                    string waitLabel = _config.Kind == SourceKind.Srt && _mpvHost.IsSrtBridgeConnected
+                        ? Services.L10n.T("SRT 수신 중 — 첫 키프레임 대기...", "SRT connected — waiting for keyframe...")
+                        : Services.L10n.T("스트림 연결 중...", "Connecting stream...");
+                    SetStatusPill(_config.PlatformLabel, "#0EA5E9", waitLabel);
+                    SetVuBars(0, 0);
+                }
+                else if (idle || srtErr)
                 {
                     alertTriggered = true;
                     isStreamDisconnected = true;
@@ -977,19 +995,33 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         if (!string.Equals(val, _config.Url, StringComparison.Ordinal))
         {
             _config.Url = val;
-            if (_config.Kind == SourceKind.Empty)
+            if (val.StartsWith("srt://", StringComparison.OrdinalIgnoreCase)) { _config.Kind = SourceKind.Srt; _config.PlatformLabel = "SRT"; }
+            else if (val.StartsWith("rtmp://", StringComparison.OrdinalIgnoreCase)) { _config.Kind = SourceKind.Rtmp; _config.PlatformLabel = "RTMP"; }
+            else if (val.StartsWith("omt://", StringComparison.OrdinalIgnoreCase)) { _config.Kind = SourceKind.Omt; _config.PlatformLabel = "OMT"; }
+            else if (val.StartsWith("ndi://", StringComparison.OrdinalIgnoreCase)) { _config.Kind = SourceKind.Ndi; _config.PlatformLabel = "NDI"; _config.Url = val["ndi://".Length..]; }
+            else if (File.Exists(val)) { _config.Kind = SourceKind.Local; _config.PlatformLabel = "LOCAL"; _config.LocalWatchFolder = Path.GetDirectoryName(val) ?? _config.LocalWatchFolder; }
+            else if (val.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || val.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || _config.Kind == SourceKind.Empty)
             {
-                if (val.StartsWith("srt://", StringComparison.OrdinalIgnoreCase)) { _config.Kind = SourceKind.Srt; _config.PlatformLabel = "SRT"; }
-                else if (val.StartsWith("rtmp://", StringComparison.OrdinalIgnoreCase)) { _config.Kind = SourceKind.Rtmp; _config.PlatformLabel = "RTMP"; }
-                else if (val.StartsWith("omt://", StringComparison.OrdinalIgnoreCase)) { _config.Kind = SourceKind.Omt; _config.PlatformLabel = "OMT"; }
-                else if (File.Exists(val)) { _config.Kind = SourceKind.Local; _config.PlatformLabel = "LOCAL"; }
-                else { _config.Kind = SourceKind.Web; _config.PlatformLabel = "Web"; }
+                _config.Kind = SourceKind.Web;
+                _config.PlatformLabel = DetectWebLabel(val);
             }
             _isSleeping = false;
             UpdateHeaderAndChrome();
             LoadActiveSource();
-            UrlEdited?.Invoke(SlotIndex, val);
+            UrlEdited?.Invoke(SlotIndex, _config.Url);
         }
+    }
+
+    private static string DetectWebLabel(string url)
+    {
+        var low = url.ToLowerInvariant();
+        if (low.Contains("youtube.com") || low.Contains("youtu.be")) return "YouTube";
+        if (low.Contains("twitch.tv")) return "Twitch";
+        if (low.Contains("sooplive") || low.Contains("afreecatv")) return "SOOP";
+        if (low.Contains("kick.com")) return "Kick";
+        if (low.Contains("x.com") || low.Contains("twitter.com")) return "X";
+        if (low.Contains("facebook.com") || low.Contains("fb.watch")) return "Facebook";
+        return "Web";
     }
 
     private void UrlBox_KeyDown(object sender, KeyEventArgs e)

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -233,6 +234,9 @@ public sealed class NdiVideoEngine : IDisposable
     public bool IsConnected { get; private set; }
     public bool IsCurrentFrameBlack { get; private set; }
     public volatile bool BlackDetectionEnabled;
+    public volatile int MaxRenderFps;
+    private long _lastRenderTick;
+    private int _renderInFlight;
     public long ReceivedVideoFrames { get; private set; }
     public string StatsText { get; private set; } = "NDI 대기 중";
 
@@ -318,6 +322,7 @@ public sealed class NdiVideoEngine : IDisposable
             var vFrame = new NdiRuntime.NDIlib_video_frame_v2_t();
             var aFrame = new NdiRuntime.NDIlib_audio_frame_v3_t();
             var lastStatUtc = DateTime.UtcNow;
+            var lastAnyFrameUtc = DateTime.MinValue;
             long framesInWindow = 0;
             long bytesInWindow = 0;
 
@@ -327,6 +332,7 @@ public sealed class NdiVideoEngine : IDisposable
                 if (type == 1 && vFrame.p_data != IntPtr.Zero && vFrame.xres > 0 && vFrame.yres > 0)
                 {
                     IsConnected = true;
+                    lastAnyFrameUtc = DateTime.UtcNow;
                     ReceivedVideoFrames++;
                     framesInWindow++;
                     int stride = vFrame.line_stride_in_bytes > 0 ? vFrame.line_stride_in_bytes : vFrame.xres * 4;
@@ -356,8 +362,16 @@ public sealed class NdiVideoEngine : IDisposable
                 }
                 else if (type == 2 && aFrame.p_data != IntPtr.Zero && aFrame.no_samples > 0)
                 {
+                    lastAnyFrameUtc = DateTime.UtcNow;
                     ProcessAudio(aFrame);
                     NdiRuntime.RecvFreeAudioV3!(recv, ref aFrame);
+                }
+                else if (IsConnected && lastAnyFrameUtc != DateTime.MinValue && (DateTime.UtcNow - lastAnyFrameUtc).TotalSeconds > 4.0)
+                {
+                    IsConnected = false;
+                    PeakLeftDb = -60;
+                    PeakRightDb = -60;
+                    StatsText = "NDI 신호 끊김 — 재연결 대기";
                 }
             }
         }
@@ -386,31 +400,48 @@ public sealed class NdiVideoEngine : IDisposable
         else
             IsCurrentFrameBlack = false;
 
-        var copy = new byte[len];
+        int maxFps = MaxRenderFps;
+        if (maxFps > 0)
+        {
+            long nowTick = Environment.TickCount64;
+            if (nowTick - _lastRenderTick < (1000 / maxFps)) return;
+            _lastRenderTick = nowTick;
+        }
+        if (Interlocked.CompareExchange(ref _renderInFlight, 1, 0) != 0) return;
+
+        var copy = ArrayPool<byte>.Shared.Rent(len);
         Marshal.Copy(frame.p_data, copy, 0, len);
 
         _targetImage.Dispatcher.BeginInvoke(() =>
         {
-            if (_disposed) return;
-            if (_bitmap == null || _bitmap.PixelWidth != w || _bitmap.PixelHeight != h)
-            {
-                _bitmap = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgra32, null);
-                _targetImage.Source = _bitmap;
-            }
-            _bitmap.Lock();
             try
             {
-                int dstStride = _bitmap.BackBufferStride;
-                int rowBytes = Math.Min(srcStride, dstStride);
-                byte* dst = (byte*)_bitmap.BackBuffer;
-                fixed (byte* src = copy)
+                if (_disposed) return;
+                if (_bitmap == null || _bitmap.PixelWidth != w || _bitmap.PixelHeight != h)
                 {
-                    for (int y = 0; y < h; y++)
-                        Buffer.MemoryCopy(src + y * srcStride, dst + y * dstStride, dstStride, rowBytes);
+                    _bitmap = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgra32, null);
+                    _targetImage.Source = _bitmap;
                 }
-                _bitmap.AddDirtyRect(new Int32Rect(0, 0, w, h));
+                _bitmap.Lock();
+                try
+                {
+                    int dstStride = _bitmap.BackBufferStride;
+                    int rowBytes = Math.Min(srcStride, dstStride);
+                    byte* dst = (byte*)_bitmap.BackBuffer;
+                    fixed (byte* src = copy)
+                    {
+                        for (int y = 0; y < h; y++)
+                            Buffer.MemoryCopy(src + y * srcStride, dst + y * dstStride, dstStride, rowBytes);
+                    }
+                    _bitmap.AddDirtyRect(new Int32Rect(0, 0, w, h));
+                }
+                finally { _bitmap.Unlock(); }
             }
-            finally { _bitmap.Unlock(); }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(copy);
+                Interlocked.Exchange(ref _renderInFlight, 0);
+            }
         });
     }
 

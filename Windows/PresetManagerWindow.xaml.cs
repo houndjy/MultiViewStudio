@@ -113,7 +113,7 @@ public partial class PresetManagerWindow : Window
                     return c;
                 }).ToList()
             };
-            File.WriteAllText(dlg.FileName, JsonSerializer.Serialize(exportCopy, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(dlg.FileName, JsonSerializer.Serialize(exportCopy, PresetService.JsonOpts));
             MessageBox.Show("프리셋을 JSON으로 내보냈습니다. (보안을 위해 SRT Passphrase는 제외되었습니다.)", "내보내기 완료", MessageBoxButton.OK, MessageBoxImage.Information);
         }
     }
@@ -130,7 +130,7 @@ public partial class PresetManagerWindow : Window
             try
             {
                 var json = File.ReadAllText(dlg.FileName);
-                var imported = JsonSerializer.Deserialize<PresetProfile>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                var imported = JsonSerializer.Deserialize<PresetProfile>(json, PresetService.JsonOpts);
                 if (imported != null)
                 {
                     imported.EnsureNineSlots();

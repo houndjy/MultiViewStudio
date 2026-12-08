@@ -137,6 +137,8 @@ final class PresetStore: ObservableObject {
     func setLayout(_ mode: LayoutMode) {
         layout = mode.normalized
         maximizedSlotIndex = nil
+        let visible = layout.visibleSlotCount
+        activeAudioSlots = activeAudioSlots.filter { $0 < visible }
         if presets.indices.contains(currentPresetIndex) {
             presets[currentPresetIndex].layout = layout
         }

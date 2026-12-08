@@ -296,7 +296,7 @@ public sealed class SrtStatsBridge : IDisposable
         }
 
         _allocatedPort = port;
-        LocalUdpUrl = $"udp://127.0.0.1:{port}?overrun_nonfatal=1&fifo_size=500000";
+        LocalUdpUrl = $"udp://127.0.0.1:{port}?overrun_nonfatal=1&fifo_size=65536";
         IsEncrypted = parsed.PassphraseBytes.Length > 0;
 
         _cts = new CancellationTokenSource();
@@ -511,7 +511,7 @@ public sealed class SrtStatsBridge : IDisposable
 
             udpOut = new UdpClient();
             var localEp = new IPEndPoint(IPAddress.Loopback, localUdpPort);
-            var recvBuf = new byte[1500];
+            var recvBuf = new byte[4096];
             var lastStatsUtc = DateTime.UtcNow;
 
             while (!ct.IsCancellationRequested)

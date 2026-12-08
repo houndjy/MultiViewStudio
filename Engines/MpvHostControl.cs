@@ -99,7 +99,7 @@ public sealed class MpvHostControl : HwndHost
             LibMpvInterop.mpv_set_option_string(_mpv, "volume", _gain.ToString());
             LibMpvInterop.mpv_set_option_string(_mpv, "network-timeout", "8");
 
-            ApplyAudioDeviceOption(_settings?.AudioOutputDeviceId);
+            ApplyAudioDeviceOption(_settings?.AudioOutputDeviceId, isOption: true);
 
             if (LibMpvInterop.mpv_initialize(_mpv) < 0)
             {
@@ -118,13 +118,21 @@ public sealed class MpvHostControl : HwndHost
         }
     }
 
-    private void ApplyAudioDeviceOption(string? wasapiDeviceId)
+    private void ApplyAudioDeviceOption(string? wasapiDeviceId, bool isOption = false)
     {
         if (_mpv == IntPtr.Zero) return;
-        if (string.IsNullOrWhiteSpace(wasapiDeviceId))
-            LibMpvInterop.mpv_set_property_string(_mpv, "audio-device", "auto");
+        string mpvDevice = "auto";
+        if (!string.IsNullOrWhiteSpace(wasapiDeviceId))
+        {
+            // NAudio MMDevice.ID is "{0.0.0.00000000}.{guid}"; mpv ao_wasapi expects "wasapi/{guid}"
+            int dot = wasapiDeviceId.LastIndexOf('.');
+            string guidPart = (dot >= 0 && dot + 1 < wasapiDeviceId.Length) ? wasapiDeviceId[(dot + 1)..] : wasapiDeviceId;
+            mpvDevice = $"wasapi/{guidPart}";
+        }
+        if (isOption)
+            LibMpvInterop.mpv_set_option_string(_mpv, "audio-device", mpvDevice);
         else
-            LibMpvInterop.mpv_set_property_string(_mpv, "audio-device", $"wasapi/{wasapiDeviceId}");
+            LibMpvInterop.mpv_set_property_string(_mpv, "audio-device", mpvDevice);
     }
 
     public void ApplySettings(AppSettings settings)
@@ -160,18 +168,29 @@ public sealed class MpvHostControl : HwndHost
         try
         {
             _srtBridge.Stop();
-            bool isLive = config.Kind is SourceKind.Srt or SourceKind.Rtmp;
-            if (isLive)
+            if (config.Kind == SourceKind.Srt)
             {
                 LibMpvInterop.mpv_set_property_string(_mpv, "profile", "low-latency");
                 LibMpvInterop.mpv_set_property_string(_mpv, "cache", "no");
-                LibMpvInterop.mpv_set_property_string(_mpv, "demuxer-lavf-o", "fflags=+nobuffer+discardcorrupt,reconnect=1,reconnect_streamed=1,reconnect_delay_max=3");
+                LibMpvInterop.mpv_set_property_string(_mpv, "demuxer-lavf-format", "mpegts");
+                LibMpvInterop.mpv_set_property_string(_mpv, "demuxer-lavf-o", "fflags=+discardcorrupt,analyzeduration=2000000,probesize=1000000");
+                LibMpvInterop.mpv_set_property_string(_mpv, "loop-file", "no");
+                LibMpvInterop.mpv_set_property_string(_mpv, "speed", "1.0");
+            }
+            else if (config.Kind is SourceKind.Rtmp or SourceKind.Hls)
+            {
+                LibMpvInterop.mpv_set_property_string(_mpv, "profile", "low-latency");
+                LibMpvInterop.mpv_set_property_string(_mpv, "cache", config.Kind == SourceKind.Hls ? "yes" : "no");
+                LibMpvInterop.mpv_set_property_string(_mpv, "demuxer-lavf-format", "");
+                LibMpvInterop.mpv_set_property_string(_mpv, "demuxer-lavf-o", config.Kind == SourceKind.Hls ? "reconnect=1,reconnect_streamed=1,reconnect_delay_max=3" : "fflags=+discardcorrupt");
                 LibMpvInterop.mpv_set_property_string(_mpv, "loop-file", "no");
                 LibMpvInterop.mpv_set_property_string(_mpv, "speed", "1.0");
             }
             else
             {
                 LibMpvInterop.mpv_set_property_string(_mpv, "cache", "yes");
+                LibMpvInterop.mpv_set_property_string(_mpv, "demuxer-lavf-format", "");
+                LibMpvInterop.mpv_set_property_string(_mpv, "demuxer-lavf-o", "");
                 LibMpvInterop.mpv_set_property_string(_mpv, "loop-file", config.LocalLoop ? "inf" : "no");
                 double spd = config.LocalSpeed > 0 ? config.LocalSpeed : 1.0;
                 LibMpvInterop.mpv_set_property(_mpv, "speed", LibMpvInterop.MpvFormatDouble, ref spd);

@@ -13,6 +13,28 @@ enum SourceKind: String, Codable, CaseIterable, Identifiable {
     case ndi = "Ndi"
 
     var id: String { rawValue }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let str = try? c.decode(String.self) {
+            self = SourceKind.allCases.first(where: { $0.rawValue.caseInsensitiveCompare(str) == .orderedSame }) ?? .empty
+            return
+        }
+        if let idx = try? c.decode(Int.self) {
+            switch idx {
+            case 1: self = .web
+            case 2: self = .omt
+            case 3: self = .ndi
+            case 4: self = .srt
+            case 5: self = .rtmp
+            case 6: self = .local
+            case 7: self = .hls
+            default: self = .empty
+            }
+            return
+        }
+        self = .empty
+    }
 }
 
 enum LayoutMode: String, Codable, CaseIterable, Identifiable {
@@ -24,6 +46,30 @@ enum LayoutMode: String, Codable, CaseIterable, Identifiable {
     case top2Bottom4 = "Top2Bottom4"
 
     var id: String { rawValue }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let str = try? c.decode(String.self) {
+            if let exact = LayoutMode.allCases.first(where: { $0.rawValue.caseInsensitiveCompare(str) == .orderedSame }) {
+                self = exact
+            } else if str.caseInsensitiveCompare("Main1Plus5") == .orderedSame || str.caseInsensitiveCompare("Main1Plus7") == .orderedSame {
+                self = .top2Bottom5
+            } else {
+                self = .grid2x2
+            }
+            return
+        }
+        if let idx = try? c.decode(Int.self) {
+            switch idx {
+            case 0: self = .grid2x2
+            case 1: self = .grid3x3
+            case 2, 3, 5, 6: self = .top2Bottom5
+            default: self = .grid2x2
+            }
+            return
+        }
+        self = .grid2x2
+    }
 
     var normalized: LayoutMode {
         switch self {

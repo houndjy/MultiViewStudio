@@ -34,6 +34,7 @@ public partial class MainWindow : Window
     private bool _isFullscreen;
     private WindowState _prevWindowState = WindowState.Normal;
     private readonly bool _isSecondary;
+    private bool _sessionClearedForClose;
 
     public MainWindow(bool isSecondary = false)
     {
@@ -94,6 +95,7 @@ public partial class MainWindow : Window
         };
 
         Loaded += MainWindow_Loaded;
+        Closing += MainWindow_Closing;
         Closed += MainWindow_Closed;
     }
 
@@ -183,18 +185,25 @@ public partial class MainWindow : Window
         UpdateToolbarVisuals();
     }
 
-    private async void MainWindow_Closed(object? sender, EventArgs e)
+    private async void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (!_isSecondary && _settings.ClearWebSessionOnExit && !_sessionClearedForClose)
+        {
+            e.Cancel = true;
+            _sessionClearedForClose = true;
+            try { await Engines.WebView2SharedEnvironment.ClearAllWebSessionDataAsync(); } catch { }
+            Close();
+        }
+    }
+
+    private void MainWindow_Closed(object? sender, EventArgs e)
     {
         _perfTimer.Stop();
         _clockTimer.Stop();
         _hotkeyService.Dispose();
         _httpServer.Dispose();
-        if (!_isSecondary && _settings.ClearWebSessionOnExit)
-        {
-            try { await Engines.WebView2SharedEnvironment.ClearAllWebSessionDataAsync(); } catch { }
-        }
-        foreach (var ctrl in _slotControls) ctrl.Dispose();
         SaveState();
+        foreach (var ctrl in _slotControls) ctrl.Dispose();
     }
 
     private void ConfigureHttpApi()
@@ -522,6 +531,12 @@ public partial class MainWindow : Window
     {
         _layout = NormalizeLayout(mode);
         _maximizedSlotIndex = null;
+        int visible = GetVisibleSlotCount(_layout);
+        if (_activeAudioSlots.RemoveWhere(i => i >= visible) > 0)
+        {
+            for (int i = visible; i < 9; i++)
+                _slotControls[i].UpdateViewFlags(_settings, false, false);
+        }
         RebuildGridLayout();
         SaveState();
     }
