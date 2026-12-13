@@ -85,8 +85,9 @@ public sealed class MacMainWindow : Window
             ctrl.AudioToggleRequested += OnAudioToggle;
             ctrl.SourceConfigRequested += OnSourceConfig;
             ctrl.MaximizeToggleRequested += OnMaximizeToggle;
-            ctrl.NameChanged += (_, _) => { UpdateAudioPill(); SaveAll(); };
-            ctrl.UrlChanged += (_, _) => SaveAll();
+            ctrl.NameChanged += (_, _) => { UpdateAudioPill(); if (!_isSecondary) SaveAll(); };
+            ctrl.UrlChanged += (_, _) => { if (!_isSecondary) SaveAll(); };
+            ctrl.ConfigChanged += () => { if (!_isSecondary) SaveAll(); };
             ctrl.SlotTargeted += idx => _targetedIdx = idx;
             _slots[i] = ctrl;
         }
@@ -325,7 +326,7 @@ public sealed class MacMainWindow : Window
             _perfTimer.Stop();
             _httpServer.Dispose();
             foreach (var s in _slots) s.Dispose();
-            SaveAll();
+            if (!_isSecondary) SaveAll();
         };
     }
 
@@ -343,8 +344,13 @@ public sealed class MacMainWindow : Window
         _httpServer.OnSelectAudio = (idx, multi) => Dispatcher.UIThread.Post(() => OnAudioToggle(idx, multi));
         _httpServer.OnMuteAll = () => Dispatcher.UIThread.Post(MuteAll);
         _httpServer.OnSetLayout = m => Dispatcher.UIThread.Post(() => SetLayout(m));
+        _httpServer.OnLoadPreset = name => Dispatcher.UIThread.Post(() =>
+        {
+            var found = _presets.FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+            if (found != null) SelectPreset(found, refreshComboItems: true);
+        });
         _httpServer.OnSyncAll = () => Dispatcher.UIThread.Post(SyncAll);
-        bool ok = _httpServer.Start(_settings.HttpApiPort);
+        bool ok = _httpServer.Start(_settings.HttpApiPort, _settings.HttpApiKey);
         _statusApi.Text = ok ? $"API: HTTP :{_settings.HttpApiPort}" : "API: OFF";
     }
 
@@ -432,7 +438,7 @@ public sealed class MacMainWindow : Window
 
     private async void OnSourceConfig(int idx)
     {
-        var dlg = new MacSourceDialog(idx, _currentPreset.Slots[idx]);
+        var dlg = new MacSourceDialog(idx, _currentPreset.Slots[idx], _settings);
         var res = await dlg.ShowDialog<bool>(this);
         if (res)
         {
@@ -525,12 +531,21 @@ public sealed class MacMainWindow : Window
         var ok = await dlg.ShowDialog<bool>(this);
         if (ok)
         {
+            bool omtPrefChanged = _settings.PreferOmtPreviewStream != dlg.ResultSettings.PreferOmtPreviewStream;
             _settings = dlg.ResultSettings;
             _clockPanel.IsVisible = _settings.ShowClock;
             if (!_isSecondary)
             {
                 if (_settings.EnableHttpApi) StartHttpApi();
                 else { _httpServer.Stop(); _statusApi.Text = "API: OFF"; }
+            }
+            if (omtPrefChanged)
+            {
+                for (int i = 0; i < 9; i++)
+                {
+                    if (_currentPreset.Slots[i].Kind == SourceKind.Omt)
+                        _currentPreset.Slots[i].OmtPreviewQuality = _settings.PreferOmtPreviewStream;
+                }
             }
             if (dlg.ImportedPreset != null)
             {
@@ -541,6 +556,11 @@ public sealed class MacMainWindow : Window
             {
                 ApplyLanguage();
                 RefreshSlotFlags();
+                if (omtPrefChanged)
+                {
+                    for (int i = 0; i < 9; i++)
+                        _slots[i].ReloadOmtIfActive();
+                }
                 SaveAll();
             }
             ShowToast(T("환경 설정이 적용되었습니다", "Settings applied"));

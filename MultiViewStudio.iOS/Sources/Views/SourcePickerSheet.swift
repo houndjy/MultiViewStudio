@@ -233,7 +233,7 @@ struct SourcePickerSheet: View {
         try? FileManager.default.createDirectory(at: videosDir, withIntermediateDirectories: true)
         let dst = videosDir.appendingPathComponent(src.lastPathComponent)
         if FileManager.default.fileExists(atPath: dst.path) {
-            return dst
+            try? FileManager.default.removeItem(at: dst)
         }
         do {
             try FileManager.default.copyItem(at: src, to: dst)

@@ -119,8 +119,8 @@
           <!-- libmpv HwndHost Container (SRT / RTMP / Local) -->
           <ContentControl x:Name="MpvContainer" Visibility="Collapsed" />
 
-          <!-- OMT Native WriteableBitmap Video Renderer -->
-          <Image x:Name="OmtImage" Stretch="Uniform" Visibility="Collapsed" RenderOptions.BitmapScalingMode="LowQuality" />
+          <!-- OMT / NDI Native WriteableBitmap Video Renderer (High-quality downscaling) -->
+          <Image x:Name="OmtImage" Stretch="Uniform" Visibility="Collapsed" RenderOptions.BitmapScalingMode="Fant" />
 
           <!-- Empty / Offline Placeholder -->
           <Border x:Name="PlaceholderPanel" Background="#0C1018" Visibility="Visible" Cursor="Hand" MouseLeftButtonUp="Placeholder_MouseLeftButtonUp">

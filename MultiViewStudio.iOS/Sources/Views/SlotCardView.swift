@@ -212,6 +212,7 @@ struct SlotCardView: View {
                 config: config,
                 isAudioActive: isAudioActive,
                 autoReconnectSec: store.settings.autoReconnectSeconds,
+                isPaused: config.kind == .local ? localPaused : false,
                 reloadToken: store.reloadTokens[slotIndex],
                 onStatusChanged: { pill, info, alert in
                     statusPill = pill
@@ -261,14 +262,14 @@ struct SlotCardView: View {
             miniBtn(config.localLoop ? "🔁 ON" : "🔁", active: config.localLoop) {
                 var u = config
                 u.localLoop.toggle()
-                store.updateSlot(u)
+                store.updateSlotInPlace(u)
             }
             miniBtn(String(format: "%.1fx", config.localSpeed)) {
                 let steps = [0.5, 1.0, 1.5, 2.0]
                 let cur = steps.firstIndex(where: { abs($0 - config.localSpeed) < 0.05 }) ?? 1
                 var u = config
                 u.localSpeed = steps[(cur + 1) % steps.count]
-                store.updateSlot(u)
+                store.updateSlotInPlace(u)
             }
             Spacer()
             Text(URL(fileURLWithPath: config.url).lastPathComponent)

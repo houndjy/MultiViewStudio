@@ -12,7 +12,7 @@ public partial class SourcePickerWindow : Window
     public SlotConfig ResultConfig { get; private set; }
     private string _webPlatform = "YouTube";
 
-    public SourcePickerWindow(int slotIndex, SlotConfig existing)
+    public SourcePickerWindow(int slotIndex, SlotConfig existing, AppSettings? settings = null)
     {
         InitializeComponent();
         ResultConfig = existing.Clone();
@@ -29,9 +29,9 @@ public partial class SourcePickerWindow : Window
         WebCropCheck.IsChecked = ResultConfig.WebCropEnabled;
         WebSessionCheck.IsChecked = ResultConfig.UseSharedWebSession;
 
-        PrivateUrlInput.Text = ResultConfig.Kind is SourceKind.Ndi or SourceKind.Omt or SourceKind.Srt or SourceKind.Rtmp ? ResultConfig.Url : "";
-        OmtPreviewCheck.IsChecked = ResultConfig.OmtPreviewQuality;
-        NdiLowBwCheck.IsChecked = ResultConfig.NdiLowBandwidth;
+        PrivateUrlInput.Text = ResultConfig.Kind is SourceKind.Ndi or SourceKind.Omt or SourceKind.Srt or SourceKind.Rtmp or SourceKind.Hls ? ResultConfig.Url : "";
+        OmtPreviewCheck.IsChecked = ResultConfig.Kind == SourceKind.Omt ? ResultConfig.OmtPreviewQuality : (settings?.PreferOmtPreviewStream ?? false);
+        NdiLowBwCheck.IsChecked = ResultConfig.Kind == SourceKind.Ndi ? ResultConfig.NdiLowBandwidth : (settings?.PreferNdiLowBandwidth ?? false);
         SrtLatencyInput.Text = ResultConfig.SrtLatencyMs.ToString();
         SrtStreamIdInput.Text = ResultConfig.SrtStreamId;
         // Decrypt DPAPI-protected passphrase only when editing this slot
@@ -72,6 +72,10 @@ public partial class SourcePickerWindow : Window
             case SourceKind.Rtmp:
                 SourceTabs.SelectedIndex = 1;
                 RadioRtmp.IsChecked = true;
+                break;
+            case SourceKind.Hls:
+                SourceTabs.SelectedIndex = 1;
+                RadioHls.IsChecked = true;
                 break;
             case SourceKind.Local:
                 SourceTabs.SelectedIndex = 2;
@@ -248,6 +252,11 @@ public partial class SourcePickerWindow : Window
                 // Immediately protect passphrase with DPAPI before keeping in memory
                 var rawPass = SrtPassphraseInput.Text.Trim();
                 ResultConfig.SrtPassphrase = string.IsNullOrEmpty(rawPass) ? string.Empty : SecretProtector.Protect(rawPass);
+            }
+            else if (RadioHls.IsChecked == true)
+            {
+                ResultConfig.Kind = SourceKind.Hls;
+                ResultConfig.PlatformLabel = "HLS";
             }
             else
             {

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Net.Sockets;
 using System.Text;
+using MultiViewStudio.Mac.Models;
 
 namespace MultiViewStudio.Mac.Engines;
 
@@ -42,6 +43,27 @@ public static class MacMpvHelper
             "/usr/local/lib/libmpv.2.dylib"
         };
         return candidates.Any(File.Exists);
+    }
+
+    public static string BuildStreamUrl(SlotConfig config)
+    {
+        var raw = config.Url?.Trim() ?? string.Empty;
+        if (string.IsNullOrEmpty(raw)) return string.Empty;
+        if (config.Kind != SourceKind.Srt) return raw;
+
+        if (!raw.Contains("://", StringComparison.Ordinal))
+            raw = "srt://" + raw;
+
+        var extra = new List<string>();
+        if (config.SrtLatencyMs > 0 && !raw.Contains("latency=", StringComparison.OrdinalIgnoreCase))
+            extra.Add($"latency={config.SrtLatencyMs * 1000}");
+        if (!string.IsNullOrWhiteSpace(config.SrtStreamId) && !raw.Contains("streamid=", StringComparison.OrdinalIgnoreCase))
+            extra.Add($"streamid={Uri.EscapeDataString(config.SrtStreamId.Trim())}");
+        if (!string.IsNullOrWhiteSpace(config.SrtPassphrase) && !raw.Contains("passphrase=", StringComparison.OrdinalIgnoreCase))
+            extra.Add($"passphrase={Uri.EscapeDataString(config.SrtPassphrase.Trim())}");
+
+        if (extra.Count == 0) return raw;
+        return raw + (raw.Contains('?') ? "&" : "?") + string.Join("&", extra);
     }
 
     public static MacMpvSession? LaunchExternalMpvPlayer(string url, string title, bool muted, int volume)

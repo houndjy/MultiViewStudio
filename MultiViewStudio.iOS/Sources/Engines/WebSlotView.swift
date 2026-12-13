@@ -49,8 +49,10 @@ struct WebSlotView: UIViewRepresentable {
         let desiredUA = useDesktopUA
             ? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15"
             : nil
+        var uaChanged = false
         if webView.customUserAgent != desiredUA {
             webView.customUserAgent = desiredUA
+            uaChanged = !coord.lastLoadedUrl.isEmpty
         }
 
         webView.scrollView.isScrollEnabled = !touchLocked && !cropEnabled
@@ -59,6 +61,8 @@ struct WebSlotView: UIViewRepresentable {
         if coord.lastLoadedUrl != urlString {
             coord.lastLoadedUrl = urlString
             coord.load(urlString: urlString)
+        } else if uaChanged {
+            webView.reload()
         }
 
         if let token = reloadToken, coord.lastReloadToken != token {

@@ -39,6 +39,7 @@ public class SlotConfig
         "OMT" => "#06B6D4",
         "SRT" => "#10B981",
         "RTMP" => "#F59E0B",
+        "HLS" => "#06B6D4",
         "LOCAL" => "#EC4899",
         _ => "#475569"
     };
@@ -56,10 +57,11 @@ public class AppSettings
     public bool ShowClock { get; set; } = true;
     public bool AlwaysOnTop { get; set; } = false;
     public bool ShowVuMeters { get; set; } = true;
-    public bool PreferOmtPreviewStream { get; set; } = true;
+    public bool PreferOmtPreviewStream { get; set; } = false;
     public int AutoReconnectSeconds { get; set; } = 3;
     public bool EnableHttpApi { get; set; } = false;
     public int HttpApiPort { get; set; } = 8090;
+    public string HttpApiKey { get; set; } = string.Empty;
 }
 
 public class PresetProfile

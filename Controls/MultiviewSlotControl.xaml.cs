@@ -23,9 +23,11 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
     private bool _webInitialized;
     private bool _isAudioActive;
     private bool _isMaximized;
+    private bool _isHighMultiChannel;
     private bool _isSleeping;
     private bool _isDraggingSeek;
     private bool _suppressLocalCombo;
+    private string? _lastLocalDropdownKey;
     private bool _isHeaderDragArmed;
     private Point _dragStartPoint;
 
@@ -71,6 +73,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
     public event Action<int, string>? LocalFileDropped;
     public event Action<int, string, int>? WebShortcutReceived;
     public event Action<int>? SlotTargeted;
+    public event Action? ConfigChanged;
 
     public MultiviewSlotControl()
     {
@@ -82,37 +85,46 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         _pollTimer.Start();
     }
 
-    public void Bind(int slotIndex, SlotConfig config, AppSettings settings, bool isAudioActive, bool isMaximized)
+    public void Bind(int slotIndex, SlotConfig config, AppSettings settings, bool isAudioActive, bool isMaximized, bool isHighMultiChannel = false)
     {
         CloseAllActiveEvents();
         _reconnectAttempts = 0;
         _reconnectExhausted = false;
         _wasConnected = false;
+        _lastLocalDropdownKey = null;
 
         SlotIndex = slotIndex;
         _config = config;
         _settings = settings;
         _isAudioActive = isAudioActive;
         _isMaximized = isMaximized;
+        _isHighMultiChannel = isHighMultiChannel;
 
         UpdateHeaderAndChrome();
         LoadActiveSource();
     }
 
-    public void UpdateViewFlags(AppSettings settings, bool isAudioActive, bool isMaximized)
+    public void UpdateViewFlags(AppSettings settings, bool isAudioActive, bool isMaximized, bool isHighMultiChannel = false)
     {
         _settings = settings;
         _isAudioActive = isAudioActive;
         _isMaximized = isMaximized;
+        _isHighMultiChannel = isHighMultiChannel;
 
         UpdateHeaderAndChrome();
         ApplyAudioState();
         if (_config.Kind == SourceKind.Web && _webInitialized)
             _ = WebView2SharedEnvironment.ApplyHoverLockAsync(WebPlayer, _settings.HoverLock);
-        int maxFps = (_settings.LimitMultiViewFpsTo30 && !_isMaximized) ? 30 : 0;
+        int maxFps = (_settings.LimitMultiViewFpsTo30 && _isHighMultiChannel && !_isMaximized) ? 30 : 0;
         if (_omtEngine != null) _omtEngine.MaxRenderFps = maxFps;
         if (_ndiEngine != null) _ndiEngine.MaxRenderFps = maxFps;
         _mpvHost?.ApplySettings(settings);
+    }
+
+    public void ReloadOmtOrNdiIfActive()
+    {
+        if (!_isSleeping && !string.IsNullOrWhiteSpace(_config.Url) && _config.Kind is SourceKind.Omt or SourceKind.Ndi)
+            LoadActiveSource();
     }
 
     private void UpdateHeaderAndChrome()
@@ -179,13 +191,18 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
 
     private void PopulateLocalDropdown()
     {
+        string folder = _config.LocalWatchFolder;
+        if (string.IsNullOrWhiteSpace(folder) && !string.IsNullOrWhiteSpace(_config.Url))
+            folder = Path.GetDirectoryName(_config.Url) ?? "";
+        string cacheKey = $"{folder}|{_config.Url}";
+        if (string.Equals(_lastLocalDropdownKey, cacheKey, StringComparison.OrdinalIgnoreCase) && LocalFileCombo.Items.Count > 0)
+            return;
+        _lastLocalDropdownKey = cacheKey;
+
         _suppressLocalCombo = true;
         try
         {
             LocalFileCombo.Items.Clear();
-            string folder = _config.LocalWatchFolder;
-            if (string.IsNullOrWhiteSpace(folder) && !string.IsNullOrWhiteSpace(_config.Url))
-                folder = Path.GetDirectoryName(_config.Url) ?? "";
 
             var files = new List<string>();
             if (!string.IsNullOrWhiteSpace(folder) && Directory.Exists(folder))
@@ -239,7 +256,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         {
             OmtImage.Visibility = Visibility.Collapsed;
         }
-        if (_config.Kind is not (SourceKind.Srt or SourceKind.Rtmp or SourceKind.Local))
+        if (_config.Kind is not (SourceKind.Srt or SourceKind.Rtmp or SourceKind.Hls or SourceKind.Local))
         {
             _mpvHost?.Stop();
             MpvContainer.Visibility = Visibility.Collapsed;
@@ -322,20 +339,20 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
                 OmtImage.Visibility = Visibility.Visible;
                 _omtEngine ??= new OmtVideoEngine(OmtImage);
                 _omtEngine.BlackDetectionEnabled = blackEnabled;
-                _omtEngine.MaxRenderFps = (_settings.LimitMultiViewFpsTo30 && !_isMaximized) ? 30 : 0;
+                _omtEngine.MaxRenderFps = (_settings.LimitMultiViewFpsTo30 && _isHighMultiChannel && !_isMaximized) ? 30 : 0;
                 _omtEngine.SetAudioState(_isAudioActive, _config.VolumeGain, _settings.AudioOutputDeviceId);
-                _omtEngine.Start(_config.Url, _config.OmtPreviewQuality || _settings.PreferOmtPreviewStream, _settings.AudioOutputDeviceId);
-                SetStatusPill("OMT", "#0891B2", "OMT connecting...");
+                _omtEngine.Start(_config.Url, _config.OmtPreviewQuality, _settings.AudioOutputDeviceId);
+                SetStatusPill("OMT", "#0891B2", _config.OmtPreviewQuality ? "OMT Preview connecting..." : "OMT HQ connecting...");
                 break;
 
             case SourceKind.Ndi:
                 OmtImage.Visibility = Visibility.Visible;
                 _ndiEngine ??= new NdiVideoEngine(OmtImage);
                 _ndiEngine.BlackDetectionEnabled = blackEnabled;
-                _ndiEngine.MaxRenderFps = (_settings.LimitMultiViewFpsTo30 && !_isMaximized) ? 30 : 0;
+                _ndiEngine.MaxRenderFps = (_settings.LimitMultiViewFpsTo30 && _isHighMultiChannel && !_isMaximized) ? 30 : 0;
                 _ndiEngine.SetAudioState(_isAudioActive, _config.VolumeGain, _settings.AudioOutputDeviceId);
-                _ndiEngine.Start(_config.Url, _config.NdiLowBandwidth || _settings.PreferNdiLowBandwidth, _settings.AudioOutputDeviceId);
-                SetStatusPill("NDI", "#0EA5E9", "NDI connecting...");
+                _ndiEngine.Start(_config.Url, _config.NdiLowBandwidth, _settings.AudioOutputDeviceId);
+                SetStatusPill("NDI", "#0EA5E9", _config.NdiLowBandwidth ? "NDI Preview connecting..." : "NDI HQ connecting...");
                 break;
 
             case SourceKind.Srt:
@@ -485,7 +502,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         {
             await WebView2SharedEnvironment.SyncLiveAsync(WebPlayer);
         }
-        else if (_config.Kind is SourceKind.Srt or SourceKind.Rtmp or SourceKind.Omt or SourceKind.Ndi)
+        else if (_config.Kind is SourceKind.Srt or SourceKind.Rtmp or SourceKind.Hls or SourceKind.Omt or SourceKind.Ndi)
         {
             LoadActiveSource();
         }
@@ -553,6 +570,10 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
                     isSilentNow = _settings.SilenceAlertThresholdDb < 0 && peakDb <= _settings.SilenceAlertThresholdDb;
                 }
             }
+            else if ((DateTime.UtcNow - _lastSourceLoadUtc).TotalSeconds < 6.0)
+            {
+                SetStatusPill("OMT", "#0891B2", Services.L10n.T("OMT 연결 중...", "Connecting OMT..."));
+            }
             else
             {
                 alertTriggered = true;
@@ -588,6 +609,10 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
                     double peakDb = Math.Max(_ndiEngine.PeakLeftDb, _ndiEngine.PeakRightDb);
                     isSilentNow = _settings.SilenceAlertThresholdDb < 0 && peakDb <= _settings.SilenceAlertThresholdDb;
                 }
+            }
+            else if ((DateTime.UtcNow - _lastSourceLoadUtc).TotalSeconds < 6.0)
+            {
+                SetStatusPill("NDI", "#0EA5E9", Services.L10n.T("NDI 연결 중...", "Connecting NDI..."));
             }
             else
             {
@@ -907,6 +932,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
     {
         _config.WebCropEnabled = !_config.WebCropEnabled;
         UpdateHeaderAndChrome();
+        ConfigChanged?.Invoke();
         if (_webInitialized)
             await WebView2SharedEnvironment.ApplyCropAndGainAsync(WebPlayer, _config.WebCropEnabled, _config.VolumeGain);
     }
@@ -1163,6 +1189,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         if (_config.LocalLoop) _config.LocalAutoNext = false;
         _mpvHost?.SetLoop(_config.LocalLoop);
         UpdateHeaderAndChrome();
+        ConfigChanged?.Invoke();
     }
 
     private void LocalAutoNextBtn_Click(object sender, RoutedEventArgs e)
@@ -1174,6 +1201,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
             _mpvHost?.SetLoop(false);
         }
         UpdateHeaderAndChrome();
+        ConfigChanged?.Invoke();
     }
 
     private void LocalAbBtn_Click(object sender, RoutedEventArgs e)
@@ -1228,6 +1256,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         _config.LocalSpeed = SpeedSteps[(cur + 1) % SpeedSteps.Length];
         _mpvHost?.SetSpeed(_config.LocalSpeed);
         UpdateHeaderAndChrome();
+        ConfigChanged?.Invoke();
     }
 
     private void LocalSeekSlider_DragStart(object sender, MouseButtonEventArgs e) => _isDraggingSeek = true;

@@ -23,8 +23,8 @@ public class AppSettings
     public string HardwareDecoder { get; set; } = "auto-safe"; // auto-safe (NVDEC/D3D11VA), nvdec, d3d11va, no
     public int WebMaxQualityMulti { get; set; } = 720; // 480, 720, 1080
     public bool LimitMultiViewFpsTo30 { get; set; } = true;
-    public bool PreferOmtPreviewStream { get; set; } = true;
-    public bool PreferNdiLowBandwidth { get; set; } = true;
+    public bool PreferOmtPreviewStream { get; set; } = false;
+    public bool PreferNdiLowBandwidth { get; set; } = false;
     public bool PreferEmbeddedWebView2 { get; set; } = true;
 
     // Stability & Alerts

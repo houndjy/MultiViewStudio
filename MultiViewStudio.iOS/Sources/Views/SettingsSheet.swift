@@ -89,6 +89,12 @@ struct SettingsSheet: View {
             .onAppear {
                 exportedFileUrl = store.exportCurrentPresetJson()
             }
+            .onChange(of: store.currentPresetIndex) { _ in
+                exportedFileUrl = store.exportCurrentPresetJson()
+            }
+            .onChange(of: store.presets) { _ in
+                exportedFileUrl = store.exportCurrentPresetJson()
+            }
             .onChange(of: store.settings) { _ in
                 store.saveAll()
             }

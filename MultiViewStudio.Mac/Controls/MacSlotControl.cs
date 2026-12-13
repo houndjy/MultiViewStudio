@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using MultiViewStudio.Mac.Engines;
@@ -22,6 +23,7 @@ public sealed class MacSlotControl : UserControl, IDisposable
     private bool _isSleeping;
     private bool _localPaused;
     private bool _suppressLocalCombo;
+    private string? _lastLocalDropdownKey;
 
     private readonly Border _outerBorder;
     private readonly Border _headerBar;
@@ -42,6 +44,7 @@ public sealed class MacSlotControl : UserControl, IDisposable
     private MacMpvSession? _mpvSession;
     private int _tickCount;
     private int _reconnectAttempts;
+    private DateTime _lastLoadUtc = DateTime.MinValue;
     private DateTime _lastReconnectUtc = DateTime.MinValue;
     private readonly Border _placeholder;
     private readonly TextBlock _placeholderTitle;
@@ -76,6 +79,7 @@ public sealed class MacSlotControl : UserControl, IDisposable
     public event Action<int, string>? NameChanged;
     public event Action<int, string>? UrlChanged;
     public event Action<int>? SlotTargeted;
+    public event Action? ConfigChanged;
 
     public MacSlotControl()
     {
@@ -135,6 +139,7 @@ public sealed class MacSlotControl : UserControl, IDisposable
             _config.WebCropEnabled = !_config.WebCropEnabled;
             _webHost?.SetAudioAndCrop(_isAudioActive, _config.VolumeGain, _config.WebCropEnabled, _settings.HoverLock);
             UpdateChrome();
+            ConfigChanged?.Invoke();
         };
 
         _sleepBtn = MakeMiniBtn("⏸", "슬롯 절전 일시중지");
@@ -164,6 +169,7 @@ public sealed class MacSlotControl : UserControl, IDisposable
         // Media viewport
         _webHost = new MacWkWebViewHost { IsVisible = false };
         _omtImage = new Image { Stretch = Stretch.Uniform, IsVisible = false };
+        RenderOptions.SetBitmapInterpolationMode(_omtImage, BitmapInterpolationMode.HighQuality);
         _omtEngine = new MacOmtEngine(_omtImage);
 
         _placeholderTitle = new TextBlock { Text = "소스를 설정하세요", Foreground = Brush.Parse("#DCE4F0"), FontSize = 13, FontWeight = FontWeight.SemiBold, HorizontalAlignment = HorizontalAlignment.Center };
@@ -233,7 +239,7 @@ public sealed class MacSlotControl : UserControl, IDisposable
             }
         };
         _localLoopBtn = MakeMiniBtn("🔁", "반복 재생");
-        _localLoopBtn.Click += (_, _) => { _config.LocalLoop = !_config.LocalLoop; _webHost.SetLocalPlayback(loop: _config.LocalLoop); UpdateChrome(); };
+        _localLoopBtn.Click += (_, _) => { _config.LocalLoop = !_config.LocalLoop; _webHost.SetLocalPlayback(loop: _config.LocalLoop); UpdateChrome(); ConfigChanged?.Invoke(); };
         _localSpeedBtn = MakeMiniBtn("1.0x", "배속 변경");
         _localSpeedBtn.Click += (_, _) =>
         {
@@ -241,6 +247,7 @@ public sealed class MacSlotControl : UserControl, IDisposable
             _config.LocalSpeed = SpeedSteps[(cur + 1) % SpeedSteps.Length];
             _webHost.SetLocalPlayback(speed: _config.LocalSpeed);
             UpdateChrome();
+            ConfigChanged?.Invoke();
         };
         var browseBtn = MakeMiniBtn("📁", "로컬 영상 선택");
         browseBtn.Click += async (_, _) =>
@@ -332,8 +339,15 @@ public sealed class MacSlotControl : UserControl, IDisposable
         _settings = settings;
         _isAudioActive = isAudioActive;
         _isMaximized = isMaximized;
+        _lastLocalDropdownKey = null;
         UpdateChrome();
         LoadSource();
+    }
+
+    public void ReloadOmtIfActive()
+    {
+        if (!_isSleeping && _config.Kind == SourceKind.Omt && !string.IsNullOrWhiteSpace(_config.Url))
+            LoadSource();
     }
 
     public void UpdateFlags(AppSettings settings, bool isAudioActive, bool isMaximized)
@@ -387,13 +401,18 @@ public sealed class MacSlotControl : UserControl, IDisposable
 
     private void PopulateLocalDropdown()
     {
+        string dir = _config.LocalWatchFolder;
+        if (string.IsNullOrWhiteSpace(dir) && !string.IsNullOrWhiteSpace(_config.Url))
+            dir = Path.GetDirectoryName(_config.Url) ?? "";
+        string cacheKey = $"{dir}|{_config.Url}";
+        if (string.Equals(_lastLocalDropdownKey, cacheKey, StringComparison.OrdinalIgnoreCase) && _localCombo.Items.Count > 0)
+            return;
+        _lastLocalDropdownKey = cacheKey;
+
         _suppressLocalCombo = true;
         try
         {
             _localCombo.Items.Clear();
-            string dir = _config.LocalWatchFolder;
-            if (string.IsNullOrWhiteSpace(dir) && !string.IsNullOrWhiteSpace(_config.Url))
-                dir = Path.GetDirectoryName(_config.Url) ?? "";
 
             if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
             {
@@ -416,6 +435,7 @@ public sealed class MacSlotControl : UserControl, IDisposable
         _omtImage.IsVisible = false;
         _webHost.IsVisible = false;
         _reconnectAttempts = 0;
+        _lastLoadUtc = DateTime.UtcNow;
 
         if (_isSleeping)
         {
@@ -457,8 +477,8 @@ public sealed class MacSlotControl : UserControl, IDisposable
                 _placeholder.IsVisible = false;
                 _omtImage.IsVisible = true;
                 _omtEngine.SetAudioState(_isAudioActive, _config.VolumeGain);
-                _omtEngine.Start(_config.Url, _config.OmtPreviewQuality || _settings.PreferOmtPreviewStream);
-                SetStatus("⚡ OMT", "#0891B2", "OMT LAN 연결 중...");
+                _omtEngine.Start(_config.Url, _config.OmtPreviewQuality);
+                SetStatus("⚡ OMT", "#0891B2", _config.OmtPreviewQuality ? "OMT Preview 연결 중..." : "OMT HQ 연결 중...");
                 break;
 
             case SourceKind.Ndi:
@@ -475,9 +495,10 @@ public sealed class MacSlotControl : UserControl, IDisposable
                 var mpv = MacMpvHelper.FindMpvBinary();
                 if (mpv != null)
                 {
-                    _mpvSession = MacMpvHelper.LaunchExternalMpvPlayer(_config.Url, _config.Name, !_isAudioActive, _config.VolumeGain);
+                    string launchUrl = MacMpvHelper.BuildStreamUrl(_config);
+                    _mpvSession = MacMpvHelper.LaunchExternalMpvPlayer(launchUrl, _config.Name, !_isAudioActive, _config.VolumeGain);
                     _placeholderTitle.Text = $"{_config.PlatformLabel} mpv 플레이어 실행됨";
-                    _placeholderSub.Text = System.Text.RegularExpressions.Regex.Replace(_config.Url, @"([?&](?:passphrase|streamid)=)([^&\s]+)", "$1***", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                    _placeholderSub.Text = System.Text.RegularExpressions.Regex.Replace(launchUrl, @"([?&](?:passphrase|streamid)=)([^&\s]+)", "$1***", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
                     SetStatus("● LIVE", "#10B981", "mpv VideoToolbox");
                 }
                 else
@@ -524,6 +545,10 @@ public sealed class MacSlotControl : UserControl, IDisposable
             {
                 _reconnectAttempts = 0;
                 SetStatus("⚡ OMT", "#0891B2", _omtEngine.StatsText);
+            }
+            else if ((DateTime.UtcNow - _lastLoadUtc).TotalSeconds < 6.0)
+            {
+                SetStatus("⚡ OMT", "#0891B2", "OMT 연결 중...");
             }
             else
             {

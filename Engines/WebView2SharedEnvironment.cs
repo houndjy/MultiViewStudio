@@ -230,22 +230,11 @@ public static class WebView2SharedEnvironment
                 document.querySelectorAll('video.__mv_target_video__').forEach(v => v.classList.remove('__mv_target_video__'));
               }
 
-              // 2. Apply volume gain (0~1 direct, >1 via WebAudio GainNode if permitted)
+              // 2. Apply volume safely (0~1 direct; avoid createMediaElementSource which silences cross-origin CDN streams in Chromium)
               document.querySelectorAll('video, audio').forEach(m => {
                 try {
                   m.muted = false;
-                  m.volume = Math.min(1.0, gainVal);
-                  if (gainVal > 1.0 && !m.__mvGainNode) {
-                    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-                    const src = ctx.createMediaElementSource(m);
-                    const g = ctx.createGain();
-                    src.connect(g);
-                    g.connect(ctx.destination);
-                    m.__mvGainNode = g;
-                  }
-                  if (m.__mvGainNode) {
-                    m.__mvGainNode.gain.value = Math.max(1.0, gainVal);
-                  }
+                  m.volume = Math.min(1.0, Math.max(0.0, gainVal));
                 } catch {}
               });
             })();

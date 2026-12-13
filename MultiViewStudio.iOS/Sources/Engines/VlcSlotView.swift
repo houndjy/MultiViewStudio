@@ -9,6 +9,7 @@ struct VlcSlotView: UIViewRepresentable {
     let config: SlotConfig
     let isAudioActive: Bool
     let autoReconnectSec: Int
+    let isPaused: Bool
     let reloadToken: UUID?
     let onStatusChanged: (String, String, Bool) -> Void // (pill, stats, isAlert)
 
@@ -27,6 +28,7 @@ struct VlcSlotView: UIViewRepresentable {
     func updateUIView(_ uiView: UIView, context: Context) {
         let coord = context.coordinator
         coord.autoReconnectSec = autoReconnectSec
+        coord.localLoop = config.localLoop
         coord.applyAudio(unmuted: isAudioActive, gain: config.volumeGain)
 
         let sig = "\(config.kind.rawValue)|\(config.url)|\(config.srtLatencyMs)|\(config.srtStreamId)|\(config.srtPassphrase.count)"
@@ -38,6 +40,10 @@ struct VlcSlotView: UIViewRepresentable {
             coord.lastReloadToken = token
             coord.resetReconnect()
             coord.startStream(config: config)
+        }
+
+        if config.kind == .local {
+            coord.applyLocalPlayback(paused: isPaused, speed: config.localSpeed)
         }
     }
 
@@ -51,6 +57,8 @@ struct VlcSlotView: UIViewRepresentable {
         var lastSignature: String = ""
         var lastReloadToken: UUID?
         var autoReconnectSec: Int = 3
+        var localLoop: Bool = true
+        private var lastPaused: Bool = false
 
         private var currentConfig: SlotConfig?
         private var reconnectAttempts = 0
@@ -94,8 +102,23 @@ struct VlcSlotView: UIViewRepresentable {
             #endif
         }
 
+        func applyLocalPlayback(paused: Bool, speed: Double) {
+            #if canImport(MobileVLCKit)
+            guard let player else { return }
+            if paused != lastPaused {
+                lastPaused = paused
+                if paused { player.pause() } else { player.play() }
+            }
+            let targetRate = Float(max(0.5, min(2.0, speed)))
+            if abs(player.rate - targetRate) > 0.05 && !paused {
+                player.rate = targetRate
+            }
+            #endif
+        }
+
         func startStream(config: SlotConfig) {
             currentConfig = config
+            lastPaused = false
             reconnectTimer?.invalidate()
             statsTimer?.invalidate()
 
@@ -103,8 +126,17 @@ struct VlcSlotView: UIViewRepresentable {
             guard let player else { return }
             player.stop()
 
-            let trimmed = config.url.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, let mediaUrl = URL(string: trimmed) else {
+            var trimmed = config.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            if config.kind == .srt && !trimmed.isEmpty && !trimmed.contains("://") {
+                trimmed = "srt://" + trimmed
+            }
+            let mediaUrl: URL?
+            if config.kind == .local {
+                mediaUrl = trimmed.hasPrefix("file://") ? URL(string: trimmed) : URL(fileURLWithPath: trimmed)
+            } else {
+                mediaUrl = URL(string: trimmed)
+            }
+            guard !trimmed.isEmpty, let mediaUrl else {
                 onStatusChanged("IDLE", "주소 미지정", false)
                 return
             }
@@ -160,7 +192,9 @@ struct VlcSlotView: UIViewRepresentable {
                 let resStr = (size.width > 0 && size.height > 0) ? "\(Int(size.width))x\(Int(size.height))" : "VideoToolbox"
                 let text = String(format: "%@%@ | %.1f Mbps | Drop %d", encTag, resStr, max(0, mbps), lost)
                 onStatusChanged("● LIVE", text, false)
-            } else if state == .error || state == .ended || (state == .stopped && Date().timeIntervalSince(streamStartDate) > 5.0) {
+            } else if cfg.kind == .local && state == .ended && localLoop {
+                startStream(config: cfg)
+            } else if cfg.kind != .local && (state == .error || state == .ended || (state == .stopped && Date().timeIntervalSince(streamStartDate) > 5.0)) {
                 scheduleReconnect()
             }
             #endif

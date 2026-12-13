@@ -95,47 +95,98 @@ public static class BlackEventLogger
     [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
     [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
-    [DllImport("gdi32.dll")] private static extern uint GetPixel(IntPtr hdc, int x, int y);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
+    [DllImport("gdi32.dll")] private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+    [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr hdc);
+    [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr hdc, IntPtr hgdiobj);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr hObject);
+    [DllImport("gdi32.dll")] private static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO pbmi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint offset);
+
+    private const uint PW_RENDERFULLCONTENT = 0x00000002;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct RECT { public int Left, Top, Right, Bottom; }
 
-    /// <summary>
-    /// Samples a 5x3 grid directly from a visible child HWND without interfering with GPU hardware decoding.
-    /// </summary>
-    public static bool IsHwndAllBlack(IntPtr hwnd)
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BITMAPINFOHEADER
     {
-        if (hwnd == IntPtr.Zero) return false;
+        public uint biSize;
+        public int biWidth;
+        public int biHeight;
+        public ushort biPlanes;
+        public ushort biBitCount;
+        public uint biCompression;
+        public uint biSizeImage;
+        public int biXPelsPerMeter;
+        public int biYPelsPerMeter;
+        public uint biClrUsed;
+        public uint biClrImportant;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BITMAPINFO
+    {
+        public BITMAPINFOHEADER bmiHeader;
+        public uint bmiColors;
+    }
+
+    /// <summary>
+    /// Samples a 16x9 grid from a DWM-composited GPU child HWND via PrintWindow(PW_RENDERFULLCONTENT) into a DIB section,
+    /// avoiding GDI GetPixel false-black reads on D3D11/OpenGL flip-model swapchains.
+    /// </summary>
+    public static unsafe bool IsHwndAllBlack(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !IsWindowVisible(hwnd)) return false;
         if (!GetClientRect(hwnd, out var rc)) return false;
         int w = rc.Right - rc.Left;
         int h = rc.Bottom - rc.Top;
         if (w < 40 || h < 30) return false;
 
-        IntPtr hdc = GetDC(hwnd);
-        if (hdc == IntPtr.Zero) return false;
+        IntPtr screenDc = GetDC(IntPtr.Zero);
+        if (screenDc == IntPtr.Zero) return false;
+        IntPtr memDc = IntPtr.Zero;
+        IntPtr hBmp = IntPtr.Zero;
+        IntPtr oldObj = IntPtr.Zero;
         try
         {
-            int sum = 0, valid = 0;
-            for (int r = 1; r <= 3; r++)
+            memDc = CreateCompatibleDC(screenDc);
+            if (memDc == IntPtr.Zero) return false;
+
+            var bmi = new BITMAPINFO
             {
-                int y = (h * r) / 4;
-                for (int c = 1; c <= 5; c++)
+                bmiHeader = new BITMAPINFOHEADER
                 {
-                    int x = (w * c) / 6;
-                    uint px = GetPixel(hdc, x, y);
-                    if (px == 0xFFFFFFFF) continue; // CLR_INVALID
-                    int rd = (int)(px & 0xFF);
-                    int g = (int)((px >> 8) & 0xFF);
-                    int b = (int)((px >> 16) & 0xFF);
-                    sum += (rd * 54 + g * 183 + b * 19) >> 8;
-                    valid++;
+                    biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER>(),
+                    biWidth = w,
+                    biHeight = -h, // top-down BGRA32
+                    biPlanes = 1,
+                    biBitCount = 32,
+                    biCompression = 0 // BI_RGB
                 }
-            }
-            return valid >= 8 && (sum / valid) <= 10;
+            };
+
+            hBmp = CreateDIBSection(memDc, ref bmi, 0, out IntPtr bits, IntPtr.Zero, 0);
+            if (hBmp == IntPtr.Zero || bits == IntPtr.Zero) return false;
+
+            oldObj = SelectObject(memDc, hBmp);
+            if (!PrintWindow(hwnd, memDc, PW_RENDERFULLCONTENT))
+                return false;
+
+            int stride = w * 4;
+            int dataLen = stride * h;
+            return IsBgraFrameBlack((byte*)bits, w, h, stride, dataLen);
+        }
+        catch
+        {
+            return false;
         }
         finally
         {
-            ReleaseDC(hwnd, hdc);
+            if (oldObj != IntPtr.Zero && memDc != IntPtr.Zero) SelectObject(memDc, oldObj);
+            if (hBmp != IntPtr.Zero) DeleteObject(hBmp);
+            if (memDc != IntPtr.Zero) DeleteDC(memDc);
+            ReleaseDC(IntPtr.Zero, screenDc);
         }
     }
 }

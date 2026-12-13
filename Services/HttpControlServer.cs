@@ -138,6 +138,12 @@ public sealed class HttpControlServer : IDisposable
                         OnSelectAudio?.Invoke(ch - 1, false);
                         responseObj = new { ok = true, channel = ch, mode = "solo" };
                     }
+                    else
+                    {
+                        statusCode = 400;
+                        statusText = "Bad Request";
+                        responseObj = new { ok = false, error = "Channel must be 1..9" };
+                    }
                 }
                 else if (path.StartsWith("/api/audio/toggle/"))
                 {
@@ -145,6 +151,12 @@ public sealed class HttpControlServer : IDisposable
                     {
                         OnSelectAudio?.Invoke(ch - 1, true);
                         responseObj = new { ok = true, channel = ch, mode = "multi" };
+                    }
+                    else
+                    {
+                        statusCode = 400;
+                        statusText = "Bad Request";
+                        responseObj = new { ok = false, error = "Channel must be 1..9" };
                     }
                 }
                 else if (path.StartsWith("/api/layout/"))

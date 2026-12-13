@@ -79,7 +79,8 @@
               <RadioButton x:Name="RadioNdi" Content="NDI (LAN)" GroupName="Proto" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,14,0" Checked="ProtoRadio_Changed" />
               <RadioButton x:Name="RadioOmt" Content="OMT (LAN)" GroupName="Proto" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,14,0" Checked="ProtoRadio_Changed" />
               <RadioButton x:Name="RadioSrt" Content="SRT" GroupName="Proto" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,14,0" Checked="ProtoRadio_Changed" />
-              <RadioButton x:Name="RadioRtmp" Content="RTMP" GroupName="Proto" Foreground="{DynamicResource TextPrimaryBrush}" Checked="ProtoRadio_Changed" />
+              <RadioButton x:Name="RadioRtmp" Content="RTMP" GroupName="Proto" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,14,0" Checked="ProtoRadio_Changed" />
+              <RadioButton x:Name="RadioHls" Content="HLS (.m3u8)" GroupName="Proto" Foreground="{DynamicResource TextPrimaryBrush}" Checked="ProtoRadio_Changed" />
             </StackPanel>
 
             <!-- NDI Discovery Box -->

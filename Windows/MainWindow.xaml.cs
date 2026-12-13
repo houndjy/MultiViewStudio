@@ -64,6 +64,7 @@ public partial class MainWindow : Window
             ctrl.LocalFileDropped += OnLocalFileDropped;
             ctrl.WebShortcutReceived += OnWebShortcutReceived;
             ctrl.SlotTargeted += idx => _targetedSlotIndex = idx;
+            ctrl.ConfigChanged += () => { if (!_isSecondary) SaveState(); };
             _slotControls[i] = ctrl;
         }
 
@@ -202,7 +203,7 @@ public partial class MainWindow : Window
         _clockTimer.Stop();
         _hotkeyService.Dispose();
         _httpServer.Dispose();
-        SaveState();
+        if (!_isSecondary) SaveState();
         foreach (var ctrl in _slotControls) ctrl.Dispose();
     }
 
@@ -238,12 +239,15 @@ public partial class MainWindow : Window
         _suppressPresetChange = false;
     }
 
+    private bool IsHighMultiChannel => _maximizedSlotIndex == null && GetVisibleSlotCount(_layout) >= 5;
+
     private void BindAllSlotsToCurrentPreset()
     {
         _currentPreset.EnsureNineSlots();
+        bool highMulti = IsHighMultiChannel;
         for (int i = 0; i < 9; i++)
         {
-            _slotControls[i].Bind(i, _currentPreset.Slots[i], _settings, _activeAudioSlots.Contains(i), _maximizedSlotIndex == i);
+            _slotControls[i].Bind(i, _currentPreset.Slots[i], _settings, _activeAudioSlots.Contains(i), _maximizedSlotIndex == i, highMulti);
         }
     }
 
@@ -269,17 +273,22 @@ public partial class MainWindow : Window
         MultiviewGrid.RowDefinitions.Clear();
         MultiviewGrid.ColumnDefinitions.Clear();
 
+        // Collapse all slots first so hidden HwndHost (libmpv) windows never bleed over visible/maximized slots
+        for (int i = 0; i < 9; i++)
+            _slotControls[i].Visibility = Visibility.Collapsed;
+
         if (_maximizedSlotIndex is int maxIdx)
         {
             MultiviewGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             MultiviewGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             var ctrl = _slotControls[maxIdx];
+            ctrl.Visibility = Visibility.Visible;
             Grid.SetRow(ctrl, 0);
             Grid.SetColumn(ctrl, 0);
             Grid.SetRowSpan(ctrl, 1);
             Grid.SetColumnSpan(ctrl, 1);
             MultiviewGrid.Children.Add(ctrl);
-            ctrl.UpdateViewFlags(_settings, _activeAudioSlots.Contains(maxIdx), true);
+            ctrl.UpdateViewFlags(_settings, _activeAudioSlots.Contains(maxIdx), true, false);
             UpdateToolbarVisuals();
             return;
         }
@@ -329,12 +338,13 @@ public partial class MainWindow : Window
     private void PlaceSlot(int index, int row, int col, int rowSpan = 1, int colSpan = 1)
     {
         var ctrl = _slotControls[index];
+        ctrl.Visibility = Visibility.Visible;
         Grid.SetRow(ctrl, row);
         Grid.SetColumn(ctrl, col);
         Grid.SetRowSpan(ctrl, rowSpan);
         Grid.SetColumnSpan(ctrl, colSpan);
         MultiviewGrid.Children.Add(ctrl);
-        ctrl.UpdateViewFlags(_settings, _activeAudioSlots.Contains(index), false);
+        ctrl.UpdateViewFlags(_settings, _activeAudioSlots.Contains(index), false, IsHighMultiChannel);
     }
 
     private void UpdateToolbarVisuals()
@@ -433,20 +443,21 @@ public partial class MainWindow : Window
             }
         }
 
+        bool highMulti = IsHighMultiChannel;
         for (int i = 0; i < 9; i++)
-            _slotControls[i].UpdateViewFlags(_settings, _activeAudioSlots.Contains(i), _maximizedSlotIndex == i);
+            _slotControls[i].UpdateViewFlags(_settings, _activeAudioSlots.Contains(i), _maximizedSlotIndex == i, highMulti);
 
         UpdateAudioPill();
     }
 
     private void OnSlotConfigRequested(int slotIndex)
     {
-        var dlg = new SourcePickerWindow(slotIndex, _currentPreset.Slots[slotIndex]) { Owner = this };
+        var dlg = new SourcePickerWindow(slotIndex, _currentPreset.Slots[slotIndex], _settings) { Owner = this };
         if (dlg.ShowDialog() == true)
         {
             _currentPreset.Slots[slotIndex] = dlg.ResultConfig;
             _currentPreset.Slots[slotIndex].Index = slotIndex;
-            _slotControls[slotIndex].Bind(slotIndex, _currentPreset.Slots[slotIndex], _settings, _activeAudioSlots.Contains(slotIndex), _maximizedSlotIndex == slotIndex);
+            _slotControls[slotIndex].Bind(slotIndex, _currentPreset.Slots[slotIndex], _settings, _activeAudioSlots.Contains(slotIndex), _maximizedSlotIndex == slotIndex, IsHighMultiChannel);
             UpdateAudioPill();
             SaveState();
             ShowToast($"CH {slotIndex + 1} 소스 설정 적용 완료");
@@ -685,11 +696,28 @@ public partial class MainWindow : Window
         var dlg = new SettingsWindow(_settings) { Owner = this };
         if (dlg.ShowDialog() == true)
         {
+            bool omtPrefChanged = _settings.PreferOmtPreviewStream != dlg.Settings.PreferOmtPreviewStream;
+            bool ndiPrefChanged = _settings.PreferNdiLowBandwidth != dlg.Settings.PreferNdiLowBandwidth;
             _settings = dlg.Settings;
             _hotkeyService.SetEnabled(_settings.EnableGlobalHotkeys);
             ConfigureHttpApi();
             ApplyLanguage();
+            if (omtPrefChanged || ndiPrefChanged)
+            {
+                for (int i = 0; i < 9; i++)
+                {
+                    if (omtPrefChanged && _currentPreset.Slots[i].Kind == SourceKind.Omt)
+                        _currentPreset.Slots[i].OmtPreviewQuality = _settings.PreferOmtPreviewStream;
+                    if (ndiPrefChanged && _currentPreset.Slots[i].Kind == SourceKind.Ndi)
+                        _currentPreset.Slots[i].NdiLowBandwidth = _settings.PreferNdiLowBandwidth;
+                }
+            }
             RefreshAllSlotFlags();
+            if (omtPrefChanged || ndiPrefChanged)
+            {
+                for (int i = 0; i < 9; i++)
+                    _slotControls[i].ReloadOmtOrNdiIfActive();
+            }
             UpdateStatusBar();
             SaveState();
             ShowToast(L10n.T("환경 설정이 적용되었습니다", "Settings applied"));
@@ -698,8 +726,9 @@ public partial class MainWindow : Window
 
     private void RefreshAllSlotFlags()
     {
+        bool highMulti = IsHighMultiChannel;
         for (int i = 0; i < 9; i++)
-            _slotControls[i].UpdateViewFlags(_settings, _activeAudioSlots.Contains(i), _maximizedSlotIndex == i);
+            _slotControls[i].UpdateViewFlags(_settings, _activeAudioSlots.Contains(i), _maximizedSlotIndex == i, highMulti);
         UpdateToolbarVisuals();
     }
 

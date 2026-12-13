@@ -75,7 +75,10 @@ struct MainView: View {
         }
         .statusBarHidden(store.settings.cleanView)
         .onReceive(clockTimer) { date in
-            nowClock = Self.formatClock(date)
+            let nextClock = Self.formatClock(date)
+            if nextClock != nowClock {
+                nowClock = nextClock
+            }
             if onAirRunning {
                 onAirElapsed += date.timeIntervalSince(onAirLastTick)
                 onAirLastTick = date

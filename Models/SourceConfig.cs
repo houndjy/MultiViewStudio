@@ -49,9 +49,9 @@ public class SlotConfig
     public string SrtStreamId { get; set; } = string.Empty;
     public string SrtPassphrase { get; set; } = string.Empty;
 
-    // OMT / NDI options
+    // OMT / NDI options (Full HQ by default)
     public bool OmtPreviewQuality { get; set; } = false;
-    public bool NdiLowBandwidth { get; set; } = true;
+    public bool NdiLowBandwidth { get; set; } = false;
 
     // Local file options
     public string LocalWatchFolder { get; set; } = string.Empty;

@@ -201,6 +201,14 @@ final class PresetStore: ObservableObject {
         saveAll()
     }
 
+    /// Updates slot metadata/playback flags (e.g. local Loop/Speed) without triggering a full stream reload.
+    func updateSlotInPlace(_ config: SlotConfig) {
+        guard presets.indices.contains(currentPresetIndex),
+              presets[currentPresetIndex].slots.indices.contains(config.index) else { return }
+        presets[currentPresetIndex].slots[config.index] = config
+        saveAll()
+    }
+
     func syncSlot(_ slotIndex: Int) {
         reloadTokens[slotIndex] = UUID()
     }
@@ -216,9 +224,21 @@ final class PresetStore: ObservableObject {
         backTokens[slotIndex] = UUID()
     }
 
+    private func uniquePresetName(_ baseName: String) -> String {
+        let base = baseName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let seed = base.isEmpty ? "프리셋 \(presets.count + 1)" : base
+        if !presets.contains(where: { $0.name.caseInsensitiveCompare(seed) == .orderedSame }) {
+            return seed
+        }
+        var n = 2
+        while presets.contains(where: { $0.name.caseInsensitiveCompare("\(seed) (\(n))") == .orderedSame }) {
+            n += 1
+        }
+        return "\(seed) (\(n))"
+    }
+
     func addPreset(name: String) {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalName = trimmed.isEmpty ? "프리셋 \(presets.count + 1)" : trimmed
+        let finalName = uniquePresetName(name)
         var copy = currentPreset
         copy.name = finalName
         copy.layout = layout
@@ -245,6 +265,7 @@ final class PresetStore: ObservableObject {
         if var single = try? decoder.decode(PresetProfile.self, from: data) {
             single.ensureNineSlots()
             single.layout = single.layout.normalized
+            single.name = uniquePresetName(single.name)
             presets.append(single)
             currentPresetIndex = presets.count - 1
             layout = single.layout
@@ -256,6 +277,7 @@ final class PresetStore: ObservableObject {
             for i in list.indices {
                 list[i].ensureNineSlots()
                 list[i].layout = list[i].layout.normalized
+                list[i].name = uniquePresetName(list[i].name)
             }
             presets.append(contentsOf: list)
             currentPresetIndex = presets.count - list.count

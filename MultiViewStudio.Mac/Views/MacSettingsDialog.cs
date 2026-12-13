@@ -39,7 +39,8 @@ public sealed class MacSettingsDialog : Window
             PreferOmtPreviewStream = current.PreferOmtPreviewStream,
             AutoReconnectSeconds = current.AutoReconnectSeconds,
             EnableHttpApi = current.EnableHttpApi,
-            HttpApiPort = current.HttpApiPort
+            HttpApiPort = current.HttpApiPort,
+            HttpApiKey = current.HttpApiKey
         };
 
         bool isEn = string.Equals(current.Language, "en", StringComparison.OrdinalIgnoreCase);

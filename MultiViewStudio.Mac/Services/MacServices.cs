@@ -127,6 +127,7 @@ public sealed class MacHttpControlServer : IDisposable
 {
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
+    private string _apiKey = string.Empty;
 
     public bool IsRunning { get; private set; }
     public int Port { get; private set; }
@@ -135,12 +136,14 @@ public sealed class MacHttpControlServer : IDisposable
     public Action<int, bool>? OnSelectAudio;
     public Action? OnMuteAll;
     public Action<LayoutMode>? OnSetLayout;
+    public Action<string>? OnLoadPreset;
     public Action? OnSyncAll;
 
-    public bool Start(int port)
+    public bool Start(int port, string? apiKey = null)
     {
         Stop();
         Port = port;
+        _apiKey = apiKey?.Trim() ?? string.Empty;
         try
         {
             _listener = new TcpListener(IPAddress.Loopback, port);
@@ -186,16 +189,13 @@ public sealed class MacHttpControlServer : IDisposable
                 var reqLine = await reader.ReadLineAsync();
                 if (string.IsNullOrWhiteSpace(reqLine)) return;
                 bool hasOrigin = false;
+                string? providedKey = null;
                 string? hLine;
                 while (!string.IsNullOrEmpty(hLine = await reader.ReadLineAsync()))
                 {
                     if (hLine.StartsWith("Origin:", StringComparison.OrdinalIgnoreCase)) hasOrigin = true;
-                }
-                if (hasOrigin)
-                {
-                    var forbid = Encoding.ASCII.GetBytes("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                    await stream.WriteAsync(forbid);
-                    return;
+                    else if (hLine.StartsWith("X-Api-Key:", StringComparison.OrdinalIgnoreCase))
+                        providedKey = hLine["X-Api-Key:".Length..].Trim();
                 }
 
                 var parts = reqLine.Split(' ');
@@ -203,15 +203,35 @@ public sealed class MacHttpControlServer : IDisposable
                 var raw = parts[1];
                 var qIdx = raw.IndexOf('?');
                 var path = (qIdx >= 0 ? raw[..qIdx] : raw).TrimEnd('/').ToLowerInvariant();
+                var query = qIdx >= 0 ? HttpUtility.ParseQueryString(raw[(qIdx + 1)..]) : null;
+                if (string.IsNullOrEmpty(providedKey)) providedKey = query?["key"];
 
                 int code = 200;
+                string reason = "OK";
                 object res = new { ok = true };
-                if (path == "/api/status") res = OnGetStatus?.Invoke() ?? new { ok = true };
+
+                if (hasOrigin)
+                {
+                    code = 403; reason = "Forbidden"; res = new { ok = false, error = "Cross-origin browser requests are blocked" };
+                }
+                else if (!string.IsNullOrEmpty(_apiKey) && !string.Equals(providedKey, _apiKey, StringComparison.Ordinal))
+                {
+                    code = 401; reason = "Unauthorized"; res = new { ok = false, error = "Invalid or missing X-Api-Key" };
+                }
+                else if (path == "/api/status") res = OnGetStatus?.Invoke() ?? new { ok = true };
                 else if (path == "/api/audio/mute") OnMuteAll?.Invoke();
-                else if (path.StartsWith("/api/audio/solo/") && int.TryParse(path.Split('/').Last(), out int ch) && ch is >= 1 and <= 9)
-                    OnSelectAudio?.Invoke(ch - 1, false);
-                else if (path.StartsWith("/api/audio/toggle/") && int.TryParse(path.Split('/').Last(), out int tch) && tch is >= 1 and <= 9)
-                    OnSelectAudio?.Invoke(tch - 1, true);
+                else if (path.StartsWith("/api/audio/solo/"))
+                {
+                    if (int.TryParse(path.Split('/').Last(), out int ch) && ch is >= 1 and <= 9)
+                        OnSelectAudio?.Invoke(ch - 1, false);
+                    else { code = 400; reason = "Bad Request"; res = new { ok = false, error = "Channel must be 1..9" }; }
+                }
+                else if (path.StartsWith("/api/audio/toggle/"))
+                {
+                    if (int.TryParse(path.Split('/').Last(), out int tch) && tch is >= 1 and <= 9)
+                        OnSelectAudio?.Invoke(tch - 1, true);
+                    else { code = 400; reason = "Bad Request"; res = new { ok = false, error = "Channel must be 1..9" }; }
+                }
                 else if (path.StartsWith("/api/layout/"))
                 {
                     var m = path.Split('/').Last() switch
@@ -222,11 +242,17 @@ public sealed class MacHttpControlServer : IDisposable
                     };
                     OnSetLayout?.Invoke(m);
                 }
+                else if (path == "/api/preset/load")
+                {
+                    var name = query?["name"] ?? "";
+                    if (!string.IsNullOrWhiteSpace(name)) OnLoadPreset?.Invoke(name);
+                    res = new { ok = true, preset = name };
+                }
                 else if (path == "/api/sync") OnSyncAll?.Invoke();
-                else { code = 404; res = new { ok = false }; }
+                else { code = 404; reason = "Not Found"; res = new { ok = false, error = "Unknown endpoint" }; }
 
                 var body = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(res));
-                var hdr = Encoding.ASCII.GetBytes($"HTTP/1.1 {code} OK\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
+                var hdr = Encoding.ASCII.GetBytes($"HTTP/1.1 {code} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
                 await stream.WriteAsync(hdr);
                 await stream.WriteAsync(body);
             }

@@ -17,20 +17,25 @@ public sealed class MacSourceDialog : Window
     private readonly TextBox _webUrlBox;
     private readonly CheckBox _webCropCheck;
     private readonly ListBox _omtList;
+    private readonly CheckBox _omtPreviewCheck;
     private readonly TextBox _privUrlBox;
+    private readonly TextBox _srtLatencyBox;
+    private readonly TextBox _srtStreamIdBox;
+    private readonly TextBox _srtPassBox;
     private readonly RadioButton _rOmt;
     private readonly RadioButton _rSrt;
     private readonly RadioButton _rRtmp;
+    private readonly RadioButton _rHls;
     private readonly TextBox _localFileBox;
     private readonly CheckBox _localLoopCheck;
     private string _webPlatform = "YouTube";
 
-    public MacSourceDialog(int slotIndex, SlotConfig existing)
+    public MacSourceDialog(int slotIndex, SlotConfig existing, AppSettings? settings = null)
     {
         ResultConfig = existing.Clone();
         Title = $"CH {slotIndex + 1} 소스 설정";
-        Width = 600;
-        Height = 500;
+        Width = 620;
+        Height = 560;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
         _nameBox = new TextBox { Text = ResultConfig.Name, Watermark = "표시 이름" };
@@ -57,13 +62,37 @@ public sealed class MacSourceDialog : Window
         var webPanel = new StackPanel { Spacing = 8, Margin = new Thickness(8), Children = { pills, _webUrlBox, _webCropCheck } };
 
         // Private Tab
-        _rOmt = new RadioButton { Content = "OMT (LAN)", GroupName = "P", IsChecked = ResultConfig.Kind is SourceKind.Omt or SourceKind.Empty or SourceKind.Web or SourceKind.Local };
+        _rOmt = new RadioButton { Content = "OMT (LAN)", GroupName = "P", IsChecked = ResultConfig.Kind is SourceKind.Omt or SourceKind.Empty or SourceKind.Web or SourceKind.Local or SourceKind.Ndi };
         _rSrt = new RadioButton { Content = "SRT", GroupName = "P", IsChecked = ResultConfig.Kind == SourceKind.Srt };
         _rRtmp = new RadioButton { Content = "RTMP", GroupName = "P", IsChecked = ResultConfig.Kind == SourceKind.Rtmp };
-        _omtList = new ListBox { Height = 95 };
-        _privUrlBox = new TextBox { Text = ResultConfig.Kind is SourceKind.Omt or SourceKind.Srt or SourceKind.Rtmp ? ResultConfig.Url : "", Watermark = "OMT:// 또는 srt:// 또는 rtmp://" };
+        _rHls = new RadioButton { Content = "HLS (.m3u8)", GroupName = "P", IsChecked = ResultConfig.Kind == SourceKind.Hls };
+        _omtList = new ListBox { Height = 85 };
+        _omtPreviewCheck = new CheckBox
+        {
+            Content = "저부하 프리뷰 스트림 우선 수신 (해제 시 원본 고화질 HQ)",
+            IsChecked = ResultConfig.Kind == SourceKind.Omt ? ResultConfig.OmtPreviewQuality : (settings?.PreferOmtPreviewStream ?? false)
+        };
+        _privUrlBox = new TextBox
+        {
+            Text = ResultConfig.Kind is SourceKind.Omt or SourceKind.Srt or SourceKind.Rtmp or SourceKind.Hls ? ResultConfig.Url : "",
+            Watermark = "srt://IP:10000 또는 rtmp://... 또는 OMT 주소"
+        };
+        _srtLatencyBox = new TextBox { Text = (ResultConfig.SrtLatencyMs > 0 ? ResultConfig.SrtLatencyMs : 120).ToString(), Width = 90, Watermark = "120" };
+        _srtStreamIdBox = new TextBox { Text = ResultConfig.SrtStreamId, Width = 170, Watermark = "Stream ID (선택)" };
+        _srtPassBox = new TextBox { Text = ResultConfig.SrtPassphrase, Width = 190, PasswordChar = '•', Watermark = "Passphrase (선택)" };
+        var srtRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            Children =
+            {
+                new StackPanel { Children = { new TextBlock { Text = "Latency (ms)", FontSize = 11, Opacity = 0.75 }, _srtLatencyBox } },
+                new StackPanel { Children = { new TextBlock { Text = "Stream ID", FontSize = 11, Opacity = 0.75 }, _srtStreamIdBox } },
+                new StackPanel { Children = { new TextBlock { Text = "Passphrase", FontSize = 11, Opacity = 0.75 }, _srtPassBox } }
+            }
+        };
         _omtList.SelectionChanged += (_, _) => { if (_omtList.SelectedItem is string s && !s.StartsWith("(")) _privUrlBox.Text = s; };
-        var rescanBtn = new Button { Content = "OMT LAN 다시 스캔" };
+        var rescanBtn = new Button { Content = "OMT 스캔" };
         rescanBtn.Click += (_, _) => RefreshOmt();
         var privPanel = new StackPanel
         {
@@ -71,9 +100,11 @@ public sealed class MacSourceDialog : Window
             Margin = new Thickness(8),
             Children =
             {
-                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Children = { _rOmt, _rSrt, _rRtmp, rescanBtn } },
+                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { _rOmt, _rSrt, _rRtmp, _rHls, rescanBtn } },
                 _omtList,
-                _privUrlBox
+                _omtPreviewCheck,
+                _privUrlBox,
+                srtRow
             }
         };
 
@@ -99,13 +130,13 @@ public sealed class MacSourceDialog : Window
             Items =
             {
                 new TabItem { Header = "웹 스트리밍 / Web", Content = webPanel },
-                new TabItem { Header = "네트워크 스트림 (OMT/SRT/RTMP)", Content = privPanel },
+                new TabItem { Header = "네트워크 스트림 (OMT/SRT/RTMP/HLS)", Content = privPanel },
                 new TabItem { Header = "로컬 영상 / Local", Content = localPanel }
             }
         };
         _tabs.SelectedIndex = ResultConfig.Kind switch
         {
-            SourceKind.Omt or SourceKind.Srt or SourceKind.Rtmp => 1,
+            SourceKind.Omt or SourceKind.Srt or SourceKind.Rtmp or SourceKind.Hls => 1,
             SourceKind.Local => 2,
             _ => 0
         };
@@ -178,9 +209,22 @@ public sealed class MacSourceDialog : Window
         else if (_tabs.SelectedIndex == 1)
         {
             ResultConfig.Url = _privUrlBox.Text?.Trim() ?? "";
-            if (_rSrt.IsChecked == true) { ResultConfig.Kind = SourceKind.Srt; ResultConfig.PlatformLabel = "SRT"; }
+            if (_rSrt.IsChecked == true)
+            {
+                ResultConfig.Kind = SourceKind.Srt;
+                ResultConfig.PlatformLabel = "SRT";
+                ResultConfig.SrtLatencyMs = int.TryParse(_srtLatencyBox.Text, out int lat) ? lat : 120;
+                ResultConfig.SrtStreamId = _srtStreamIdBox.Text?.Trim() ?? "";
+                ResultConfig.SrtPassphrase = _srtPassBox.Text?.Trim() ?? "";
+            }
             else if (_rRtmp.IsChecked == true) { ResultConfig.Kind = SourceKind.Rtmp; ResultConfig.PlatformLabel = "RTMP"; }
-            else { ResultConfig.Kind = SourceKind.Omt; ResultConfig.PlatformLabel = "OMT"; }
+            else if (_rHls.IsChecked == true) { ResultConfig.Kind = SourceKind.Hls; ResultConfig.PlatformLabel = "HLS"; }
+            else
+            {
+                ResultConfig.Kind = SourceKind.Omt;
+                ResultConfig.PlatformLabel = "OMT";
+                ResultConfig.OmtPreviewQuality = _omtPreviewCheck.IsChecked == true;
+            }
         }
         else
         {
