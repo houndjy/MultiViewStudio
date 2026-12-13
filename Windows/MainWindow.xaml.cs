@@ -32,6 +32,7 @@ public partial class MainWindow : Window
     private string _updateReleaseUrl = string.Empty;
     private bool _suppressPresetChange;
     private bool _isFullscreen;
+    private bool _allSleeping;
     private WindowState _prevWindowState = WindowState.Normal;
     private readonly bool _isSecondary;
     private bool _sessionClearedForClose;
@@ -40,8 +41,11 @@ public partial class MainWindow : Window
     {
         _isSecondary = isSecondary;
         InitializeComponent();
-        if (_isSecondary)
-            Title = "MultiView Studio — 보조 모니터 창";
+        var verTag = UpdateCheckerService.CurrentVersionTag;
+        VersionBadgeText.Text = verTag;
+        Title = _isSecondary
+            ? $"MultiView Studio {verTag} — 보조 모니터 창"
+            : $"MultiView Studio {verTag} — 3×3 Broadcast Multiviewer";
 
         _settings = PresetService.LoadSettings();
         L10n.Lang = _settings.Language;
@@ -71,8 +75,17 @@ public partial class MainWindow : Window
         _perfTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.2) };
         _perfTimer.Tick += (_, _) =>
         {
-            var (cpu, ram, net) = _sysMonitor.Sample();
-            StatusPerf.Text = $"CPU {cpu:F0}%  |  RAM {ram:F2} GB  |  NET {net:F1} Mbps";
+            double slotNetMbps = 0;
+            double localDiskMbps = 0;
+            bool hasNdi = false;
+            for (int i = 0; i < 9; i++)
+            {
+                slotNetMbps += _slotControls[i].GetCurrentNetworkMbps();
+                localDiskMbps += _slotControls[i].GetLocalDiskReadMbps();
+                if (_slotControls[i].HasActiveNdi) hasNdi = true;
+            }
+            var (cpu, ram, appMbps, netMbps) = _sysMonitor.SampleDetailed(slotNetMbps, localDiskMbps, hasNdi);
+            StatusPerf.Text = $"CPU {cpu:F0}%  |  RAM {ram:F2} GB  |  APP {appMbps:F1} Mbps  |  NET {netMbps:F1} Mbps";
         };
 
         _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
@@ -179,6 +192,7 @@ public partial class MainWindow : Window
         BtnClean.Content = L10n.T("클린", "Clean");
         BtnFullscreen.Content = L10n.T("⛶ 전체", "⛶ Full");
         BtnSyncAll.Content = L10n.T("동기화", "Sync");
+        BtnSleepAll.Content = _allSleeping ? L10n.T("▶ 복귀", "▶ Wake") : L10n.T("⏸ 절전", "⏸ Sleep");
         BtnNewWin.Content = L10n.T("+ 창", "+ Win");
         BtnPin.Content = "📌";
         BtnSettings.Content = L10n.T("⚙ 설정", "⚙ Set");
@@ -361,6 +375,8 @@ public partial class MainWindow : Window
         BtnHoverLock.Style = _settings.HoverLock ? active : normal;
         BtnHoverLock.Content = _settings.HoverLock ? L10n.T("🔒 잠금 ON", "🔒 Lock ON") : L10n.T("🔓 잠금 OFF", "🔓 Lock OFF");
         BtnFullscreen.Style = _isFullscreen ? active : normal;
+        BtnSleepAll.Style = _allSleeping ? active : normal;
+        BtnSleepAll.Content = _allSleeping ? L10n.T("▶ 복귀", "▶ Wake") : L10n.T("⏸ 절전", "⏸ Sleep");
         BtnPin.Style = _settings.AlwaysOnTop ? active : normal;
         ClockPanel.Visibility = _settings.ShowClock ? Visibility.Visible : Visibility.Collapsed;
         BtnTheme.Content = _settings.IsDarkTheme ? "☀️" : "🌙";
@@ -416,6 +432,39 @@ public partial class MainWindow : Window
     }
 
     // ================= SLOT CALLBACKS =================
+    private void HandleSlotNumberKey(int slotIndex, bool multi)
+    {
+        if (slotIndex < 0 || slotIndex >= 9) return;
+        if (!multi && _maximizedSlotIndex != null)
+        {
+            // When zoomed into a single slot via Tab, 1~9 switches the maximized video source
+            // with smart audio follow (muted stays muted; active audio follows the switched channel; same key toggles audio)
+            if (_maximizedSlotIndex == slotIndex)
+            {
+                OnSlotAudioToggle(slotIndex, false);
+                return;
+            }
+            _maximizedSlotIndex = slotIndex;
+            _targetedSlotIndex = slotIndex;
+            bool audioFollowed = false;
+            if (_activeAudioSlots.Count > 0)
+            {
+                _activeAudioSlots.Clear();
+                _activeAudioSlots.Add(slotIndex);
+                audioFollowed = true;
+            }
+            RebuildGridLayout();
+            for (int i = 0; i < 9; i++)
+                _slotControls[i].UpdateViewFlags(_settings, _activeAudioSlots.Contains(i), _maximizedSlotIndex == i, IsHighMultiChannel);
+            UpdateAudioPill();
+            ShowToast(audioFollowed
+                ? $"CH {slotIndex + 1} ({_currentPreset.Slots[slotIndex].Name}) 확대 + 오디오 전환"
+                : $"CH {slotIndex + 1} ({_currentPreset.Slots[slotIndex].Name}) 확대 전환 (음소거 유지)");
+            return;
+        }
+        OnSlotAudioToggle(slotIndex, multi);
+    }
+
     private void OnSlotAudioToggle(int slotIndex, bool multi)
     {
         if (slotIndex < 0 || slotIndex >= 9) return;
@@ -674,6 +723,19 @@ public partial class MainWindow : Window
 
     private void SyncAll_Click(object sender, RoutedEventArgs e) => SyncAll();
 
+    private void ToggleSleepAll_Click(object sender, RoutedEventArgs e)
+    {
+        _allSleeping = !_allSleeping;
+        if (_allSleeping) _activeAudioSlots.Clear();
+        for (int i = 0; i < 9; i++)
+            _slotControls[i].SetSleeping(_allSleeping);
+        UpdateToolbarVisuals();
+        UpdateAudioPill();
+        ShowToast(_allSleeping
+            ? L10n.T("⏸ 모든 슬롯 일괄 절전 모드 (리소스·트래픽 절약)", "⏸ All slots sleeping")
+            : L10n.T("▶ 모든 슬롯 복귀 완료", "▶ All slots resumed"));
+    }
+
     private void TogglePin_Click(object sender, RoutedEventArgs e)
     {
         _settings.AlwaysOnTop = !_settings.AlwaysOnTop;
@@ -738,10 +800,10 @@ public partial class MainWindow : Window
         switch (action)
         {
             case "solo" when index >= 0:
-                OnSlotAudioToggle(index, false);
+                HandleSlotNumberKey(index, false);
                 break;
             case "multi" when index >= 0:
-                OnSlotAudioToggle(index, true);
+                HandleSlotNumberKey(index, true);
                 break;
             case "mute":
                 MuteAll();
@@ -848,7 +910,7 @@ public partial class MainWindow : Window
         if (slotIdx >= 0)
         {
             bool multi = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
-            OnSlotAudioToggle(slotIdx, multi);
+            HandleSlotNumberKey(slotIdx, multi);
             e.Handled = true;
         }
     }

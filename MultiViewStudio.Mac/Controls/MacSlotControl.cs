@@ -164,7 +164,37 @@ public sealed class MacSlotControl : UserControl, IDisposable
         headerDock.Children.Add(rightBtns);
         headerDock.Children.Add(titleStack);
 
-        _headerBar = new Border { Padding = new Thickness(6, 4), BorderThickness = new Thickness(0, 0, 0, 1), Child = headerDock };
+        var ctxSolo = new MenuItem { Header = "🔊 오디오 솔로" }; ctxSolo.Click += (_, _) => AudioToggleRequested?.Invoke(SlotIndex, false);
+        var ctxMulti = new MenuItem { Header = "🎧 동시 청취 토글" }; ctxMulti.Click += (_, _) => AudioToggleRequested?.Invoke(SlotIndex, true);
+        var ctxSync = new MenuItem { Header = "↻ 동기화 / 새로고침" }; ctxSync.Click += (_, _) => SyncOrReload();
+        var ctxSleep = new MenuItem { Header = "⏸ 절전 / 재개" }; ctxSleep.Click += (_, _) => { _isSleeping = !_isSleeping; UpdateChrome(); LoadSource(); };
+        var ctxMax = new MenuItem { Header = "⛶ 확대 / 복귀" }; ctxMax.Click += (_, _) => MaximizeToggleRequested?.Invoke(SlotIndex);
+        var ctxCfg = new MenuItem { Header = "⚙ 소스 설정..." }; ctxCfg.Click += (_, _) => SourceConfigRequested?.Invoke(SlotIndex);
+        var ctxCopy = new MenuItem { Header = "📋 주소 복사" }; ctxCopy.Click += async (_, _) =>
+        {
+            if (!string.IsNullOrWhiteSpace(_config.Url))
+            {
+                var top = TopLevel.GetTopLevel(this);
+                if (top?.Clipboard != null) try { await top.Clipboard.SetTextAsync(_config.Url); } catch { }
+            }
+        };
+        var ctxClear = new MenuItem { Header = "🗑 슬롯 비우기" }; ctxClear.Click += (_, _) =>
+        {
+            _config.Kind = SourceKind.Empty;
+            _config.PlatformLabel = "NONE";
+            _config.Url = "";
+            _config.Name = $"CH {SlotIndex + 1}";
+            _isSleeping = false;
+            UpdateChrome();
+            LoadSource();
+            ConfigChanged?.Invoke();
+        };
+        var ctxMenu = new ContextMenu
+        {
+            Items = { ctxSolo, ctxMulti, new Separator(), ctxSync, ctxSleep, ctxMax, new Separator(), ctxCfg, ctxCopy, ctxClear }
+        };
+
+        _headerBar = new Border { Padding = new Thickness(6, 4), BorderThickness = new Thickness(0, 0, 0, 1), ContextMenu = ctxMenu, Child = headerDock };
 
         // Media viewport
         _webHost = new MacWkWebViewHost { IsVisible = false };
@@ -348,6 +378,22 @@ public sealed class MacSlotControl : UserControl, IDisposable
     {
         if (!_isSleeping && _config.Kind == SourceKind.Omt && !string.IsNullOrWhiteSpace(_config.Url))
             LoadSource();
+    }
+
+    public void SetSleeping(bool sleep)
+    {
+        if (_config.Kind == SourceKind.Empty || string.IsNullOrWhiteSpace(_config.Url)) return;
+        if (_isSleeping == sleep) return;
+        _isSleeping = sleep;
+        UpdateChrome();
+        LoadSource();
+    }
+
+    public double GetCurrentNetworkMbps()
+    {
+        if (_isSleeping || _config.Kind == SourceKind.Empty || string.IsNullOrWhiteSpace(_config.Url)) return 0;
+        if (_config.Kind == SourceKind.Omt) return _omtEngine.CurrentMbps;
+        return 0;
     }
 
     public void UpdateFlags(AppSettings settings, bool isAudioActive, bool isMaximized)

@@ -38,6 +38,7 @@ public sealed class OmtVideoEngine : IDisposable
     private long _lastRenderTick;
     private int _renderInFlight;
     public long ReceivedVideoFrames { get; private set; }
+    public double CurrentMbps { get; private set; }
     public string StatsText { get; private set; } = "OMT 연결 대기";
 
     public OmtVideoEngine(Image targetImage)
@@ -79,6 +80,7 @@ public sealed class OmtVideoEngine : IDisposable
         _cts = null;
         _workerTask = null;
         IsConnected = false;
+        CurrentMbps = 0;
         PeakLeftDb = -60;
         PeakRightDb = -60;
         ResetAudioOutput();
@@ -120,7 +122,8 @@ public sealed class OmtVideoEngine : IDisposable
                             double mbps = ((stats.BytesReceived - lastBytes) * 8.0) / (sec * 1_000_000.0);
                             lastBytes = stats.BytesReceived;
                             lastStatTime = now;
-                            StatsText = $"VMX1 4:2:2 | {frame.Width}x{frame.Height} | {frame.FrameRate:F1}fps | {Math.Max(0, mbps):F1} Mbps | Drop {stats.FramesDropped}";
+                            CurrentMbps = Math.Max(0, mbps);
+                            StatsText = $"VMX1 4:2:2 | {frame.Width}x{frame.Height} | {frame.FrameRate:F1}fps | {CurrentMbps:F1} Mbps | Drop {stats.FramesDropped}";
                         }
                     }
                     else if (frame.Type == OMTFrameType.Audio && frame.Data != IntPtr.Zero && frame.SamplesPerChannel > 0)

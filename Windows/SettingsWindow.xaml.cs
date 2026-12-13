@@ -93,6 +93,14 @@ public partial class SettingsWindow : Window
             TabPerf.Header = "Performance & Decode";
             TabAlerts.Header = "Stability & Alerts";
         }
+
+        // One-line runtime/engine readiness check
+        bool hasSrt = Engines.SrtStatsBridge.FindLibraryDirectory() != null;
+        bool hasMpv = System.IO.File.Exists(System.IO.Path.Combine(AppContext.BaseDirectory, "libmpv-2.dll"));
+        bool hasOmt = System.IO.File.Exists(System.IO.Path.Combine(AppContext.BaseDirectory, "libomt.dll"));
+        bool hasNdi = Engines.NdiRuntime.IsAvailable;
+        bool hasWv2 = EmbeddedRuntimeExtractor.GetExtractedWebView2ExecutableFolder() != null || EmbeddedRuntimeExtractor.IsSystemWebView2Available();
+        RuntimeDiagText.Text = $"libsrt {(hasSrt ? "✓" : "✗")} · libmpv {(hasMpv ? "✓" : "✗")} · OMT {(hasOmt ? "✓" : "✗")} · NDI {(hasNdi ? "✓" : "✗")} · WebView2 {(hasWv2 ? "✓" : "✗")}";
     }
 
     private void OpenBlackLogs_Click(object sender, RoutedEventArgs e)
@@ -123,7 +131,7 @@ public partial class SettingsWindow : Window
         bool cleared = await Engines.WebView2SharedEnvironment.ClearAllWebSessionDataAsync();
         MessageBox.Show(cleared
             ? "모든 웹 로그인 세션과 쿠키를 삭제했습니다. 웹 슬롯을 새로고침하면 로그아웃이 적용됩니다."
-            : "활성 웹 슬롯이 없어 즉시 삭제하지 못했습니다. 웹 슬롯을 하나 연 뒤 다시 시도하거나, 앱 종료 후 MultiViewStudio_Data\\WebView2Profile 폴더를 삭제해 주세요.",
+            : "활성 웹 슬롯이 없어 즉시 삭제하지 못했습니다. 웹 슬롯을 하나 연 뒤 다시 시도하거나, 앱 종료 후 %LOCALAPPDATA%\\MultiViewStudio\\WebView2Profile 폴더를 삭제해 주세요.",
             "웹 세션 초기화", MessageBoxButton.OK, MessageBoxImage.Information);
     }
 

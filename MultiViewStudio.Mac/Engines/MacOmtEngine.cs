@@ -92,6 +92,7 @@ public sealed class MacOmtEngine : IDisposable
     private AudioQueueOutputCallback? _aqCallback;
 
     public bool IsConnected { get; private set; }
+    public double CurrentMbps { get; private set; }
     public double PeakLeftDb { get; private set; } = -60;
     public double PeakRightDb { get; private set; } = -60;
     public string StatsText { get; private set; } = "OMT 대기 중";
@@ -131,6 +132,7 @@ public sealed class MacOmtEngine : IDisposable
         _cts = null;
         _worker = null;
         IsConnected = false;
+        CurrentMbps = 0;
         PeakLeftDb = -60;
         PeakRightDb = -60;
         DisposeAudioQueue();
@@ -167,7 +169,8 @@ public sealed class MacOmtEngine : IDisposable
                             double mbps = ((st.BytesReceived - lastBytes) * 8.0) / (sec * 1_000_000.0);
                             lastBytes = st.BytesReceived;
                             lastStat = now;
-                            StatsText = $"{frame.Width}x{frame.Height} · {frame.FrameRate:F1}fps · {Math.Max(0, mbps):F1} Mbps";
+                            CurrentMbps = Math.Max(0, mbps);
+                            StatsText = $"{frame.Width}x{frame.Height} · {frame.FrameRate:F1}fps · {CurrentMbps:F1} Mbps";
                         }
                     }
                     else if (frame.Type == OMTFrameType.Audio && frame.Data != IntPtr.Zero && frame.SamplesPerChannel > 0)

@@ -104,13 +104,26 @@ struct MainView: View {
     private var topToolbar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                // Brand badge
-                Text("MV")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundColor(.white)
-                    .frame(width: 26, height: 26)
-                    .background(palette.accent)
-                    .cornerRadius(6)
+                // Brand badge + version pill
+                HStack(spacing: 4) {
+                    Text("MV")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(width: 26, height: 26)
+                        .background(palette.accent)
+                        .cornerRadius(6)
+
+                    if let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
+                        Text("v\(ver)")
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .foregroundColor(palette.textMuted)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 3)
+                            .background(palette.inputBg)
+                            .cornerRadius(4)
+                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(palette.border, lineWidth: 1))
+                    }
+                }
 
                 // Preset Menu
                 Menu {

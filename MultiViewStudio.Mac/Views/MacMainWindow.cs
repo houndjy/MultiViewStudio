@@ -40,6 +40,7 @@ public sealed class MacMainWindow : Window
     private readonly Button _addPresetBtn;
     private readonly Button _muteBtn;
     private readonly Button _syncBtn;
+    private readonly Button _sleepAllBtn;
     private readonly Button _newWinBtn;
     private readonly Border _audioPill;
     private readonly TextBlock _audioText;
@@ -60,6 +61,16 @@ public sealed class MacMainWindow : Window
     private readonly TextBlock _toastText;
     private bool _suppressPreset;
     private bool _isFullscreen;
+    private bool _allSleeping;
+
+    private static string AppVersionTag
+    {
+        get
+        {
+            var v = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
+            return v != null ? $"v{v.Major}.{v.Minor}.{v.Build}" : "v1.0.12";
+        }
+    }
 
     public MacMainWindow(bool isSecondary = false)
     {
@@ -70,7 +81,9 @@ public sealed class MacMainWindow : Window
         _currentPreset.EnsureNineSlots();
         _layout = NormalizeLayout(_settings.LastLayout);
 
-        Title = isSecondary ? "MultiView Studio (macOS) — 보조 모니터" : "MultiView Studio (macOS) — 3×3 Broadcast Multiviewer";
+        Title = isSecondary
+            ? $"MultiView Studio {AppVersionTag} (macOS) — 보조 모니터"
+            : $"MultiView Studio {AppVersionTag} (macOS) — 3×3 Broadcast Multiviewer";
         Width = 1440;
         Height = 880;
         MinWidth = 860;
@@ -143,6 +156,9 @@ public sealed class MacMainWindow : Window
         _fullBtn.Click += (_, _) => ToggleFullscreen();
         _syncBtn = new Button { Content = "동기화", Padding = new Thickness(7, 4) };
         _syncBtn.Click += (_, _) => SyncAll();
+        _sleepAllBtn = new Button { Content = "⏸ 절전", Padding = new Thickness(7, 4) };
+        ToolTip.SetTip(_sleepAllBtn, "모든 슬롯 일괄 절전 / 복귀");
+        _sleepAllBtn.Click += (_, _) => ToggleSleepAll();
         _newWinBtn = new Button { Content = "+ 창", Padding = new Thickness(7, 4) };
         _newWinBtn.Click += (_, _) => new MacMainWindow(isSecondary: true).Show();
         _pinBtn = new Button { Content = "📌", Padding = new Thickness(7, 4) };
@@ -171,7 +187,8 @@ public sealed class MacMainWindow : Window
             Children =
             {
                 new Border { Width = 26, Height = 26, CornerRadius = new CornerRadius(6), Background = Brush.Parse("#2563EB"), Child = new TextBlock { Text = "MV", Foreground = Brushes.White, FontWeight = FontWeight.Bold, FontSize = 11, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } },
-                new TextBlock { Text = "MultiView", FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0) },
+                new TextBlock { Text = "MultiView", FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 2, 0) },
+                new Border { BorderThickness = new Thickness(1), BorderBrush = Brush.Parse("#475569"), CornerRadius = new CornerRadius(4), Padding = new Thickness(4, 1), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0), Child = new TextBlock { Text = AppVersionTag, FontFamily = new FontFamily("Menlo, Consolas, monospace"), FontSize = 10, Opacity = 0.8 } },
                 _presetCombo, _saveBtn, _addPresetBtn, layoutBar
             }
         };
@@ -241,7 +258,7 @@ public sealed class MacMainWindow : Window
             Orientation = Orientation.Horizontal,
             Spacing = 3,
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { _audioPill, _muteBtn, _hoverLockBtn, _statsBtn, _cleanBtn, _fullBtn, _syncBtn, _newWinBtn, _pinBtn, _themeBtn, _settingsBtn }
+            Children = { _audioPill, _muteBtn, _hoverLockBtn, _statsBtn, _cleanBtn, _fullBtn, _syncBtn, _sleepAllBtn, _newWinBtn, _pinBtn, _themeBtn, _settingsBtn }
         };
 
         var topGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
@@ -258,7 +275,8 @@ public sealed class MacMainWindow : Window
         // Status bar
         _statusApi = new TextBlock { Text = "API: HTTP :8090", FontSize = 11, Foreground = Brush.Parse("#22C55E"), Margin = new Thickness(0, 0, 12, 0) };
         _toastText = new TextBlock { Text = "1~9: 오디오 솔로 | Tab: 확대/복귀 | F10: 마우스 잠금 | F11: 전체화면", FontSize = 11, Opacity = 0.75 };
-        _statusPerf = new TextBlock { Text = "CPU 0% | RAM 0.0 GB | NET 0.0 Mbps", FontFamily = new FontFamily("Menlo, Consolas, monospace"), FontSize = 11, Opacity = 0.75 };
+        _statusPerf = new TextBlock { Text = "CPU 0% | RAM 0.0 GB | APP 0.0 Mbps | NET 0.0 Mbps", FontFamily = new FontFamily("Menlo, Consolas, monospace"), FontSize = 11, Opacity = 0.75 };
+        ToolTip.SetTip(_statusPerf, "APP: 멀티뷰 앱 수신 트래픽 (OMT, 웹 제외)  |  NET: Mac 전체 수신 트래픽");
         var footDock = new DockPanel();
         var footLeft = new StackPanel { Orientation = Orientation.Horizontal, Children = { _statusApi, _toastText } };
         DockPanel.SetDock(footLeft, Dock.Left);
@@ -279,8 +297,10 @@ public sealed class MacMainWindow : Window
         _perfTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
         _perfTimer.Tick += (_, _) =>
         {
+            double appMbps = 0;
+            for (int i = 0; i < 9; i++) appMbps += _slots[i].GetCurrentNetworkMbps();
             var (c, r, n) = _sysMon.Sample();
-            _statusPerf.Text = $"CPU {c:F0}% | RAM {r:F2} GB | NET {n:F1} Mbps";
+            _statusPerf.Text = $"CPU {c:F0}% | RAM {r:F2} GB | APP {appMbps:F1} Mbps | NET {n:F1} Mbps";
         };
 
         _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
@@ -424,6 +444,46 @@ public sealed class MacMainWindow : Window
         ctrl.UpdateFlags(_settings, _activeAudio.Contains(idx), _maximizedIdx == idx);
     }
 
+    private void HandleSlotNumberKey(int idx, bool multi)
+    {
+        if (idx < 0 || idx >= 9) return;
+        if (!multi && _maximizedIdx != null)
+        {
+            if (_maximizedIdx == idx)
+            {
+                OnAudioToggle(idx, false);
+                return;
+            }
+            _maximizedIdx = idx;
+            _targetedIdx = idx;
+            bool audioFollowed = false;
+            if (_activeAudio.Count > 0)
+            {
+                _activeAudio.Clear();
+                _activeAudio.Add(idx);
+                audioFollowed = true;
+            }
+            RebuildGrid();
+            RefreshSlotFlags();
+            UpdateAudioPill();
+            ShowToast(audioFollowed
+                ? $"CH {idx + 1} ({_currentPreset.Slots[idx].Name}) 확대 + 오디오 전환"
+                : $"CH {idx + 1} ({_currentPreset.Slots[idx].Name}) 확대 전환 (음소거 유지)");
+            return;
+        }
+        OnAudioToggle(idx, multi);
+    }
+
+    private void ToggleSleepAll()
+    {
+        _allSleeping = !_allSleeping;
+        if (_allSleeping) _activeAudio.Clear();
+        for (int i = 0; i < 9; i++) _slots[i].SetSleeping(_allSleeping);
+        UpdateToolbarVisuals();
+        UpdateAudioPill();
+        ShowToast(_allSleeping ? T("⏸ 모든 슬롯 일괄 절전", "⏸ All slots sleeping") : T("▶ 모든 슬롯 복귀", "▶ All slots resumed"));
+    }
+
     private void OnAudioToggle(int idx, bool multi)
     {
         if (multi) { if (!_activeAudio.Add(idx)) _activeAudio.Remove(idx); }
@@ -466,6 +526,7 @@ public sealed class MacMainWindow : Window
         _cleanBtn.Content = T("클린", "Clean");
         _fullBtn.Content = T("⛶ 전체", "⛶ Full");
         _syncBtn.Content = T("동기화", "Sync");
+        _sleepAllBtn.Content = _allSleeping ? T("▶ 복귀", "▶ Wake") : T("⏸ 절전", "⏸ Sleep");
         _newWinBtn.Content = T("+ 창", "+ Win");
         _settingsBtn.Content = T("⚙ 설정", "⚙ Set");
         UpdateToolbarVisuals();
@@ -579,6 +640,8 @@ public sealed class MacMainWindow : Window
         _hoverLockBtn.Content = _settings.HoverLock ? T("🔒 잠금 ON", "🔒 Lock ON") : T("🔓 잠금 OFF", "🔓 Lock OFF");
         SetAccentState(_hoverLockBtn, _settings.HoverLock);
         SetAccentState(_fullBtn, _isFullscreen);
+        _sleepAllBtn.Content = _allSleeping ? T("▶ 복귀", "▶ Wake") : T("⏸ 절전", "⏸ Sleep");
+        SetAccentState(_sleepAllBtn, _allSleeping);
         SetAccentState(_pinBtn, _settings.AlwaysOnTop);
     }
     private void ShowToast(string msg) => _toastText.Text = msg;
@@ -692,7 +755,7 @@ public sealed class MacMainWindow : Window
         };
         if (idx >= 0)
         {
-            OnAudioToggle(idx, e.KeyModifiers.HasFlag(KeyModifiers.Shift));
+            HandleSlotNumberKey(idx, e.KeyModifiers.HasFlag(KeyModifiers.Shift));
             e.Handled = true;
         }
     }

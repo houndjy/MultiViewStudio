@@ -39,6 +39,8 @@ public sealed class MpvHostControl : HwndHost
     public IntPtr VideoHwnd => _hwnd;
     public string SrtLastError => _srtBridge.LastError;
     public bool IsSrtBridgeConnected => _srtBridge.IsConnected;
+    public double CurrentNetworkMbps { get; private set; }
+    public double CurrentLocalReadMbps { get; private set; }
 
     protected override HandleRef BuildWindowCore(HandleRef hwndParent)
     {
@@ -236,6 +238,8 @@ public sealed class MpvHostControl : HwndHost
 
     public void Stop()
     {
+        CurrentNetworkMbps = 0;
+        CurrentLocalReadMbps = 0;
         _srtBridge.Stop();
         if (_mpv == IntPtr.Zero) return;
         try { LibMpvInterop.Command(_mpv, "stop"); } catch { }
@@ -319,9 +323,32 @@ public sealed class MpvHostControl : HwndHost
             long h = LibMpvInterop.GetPropertyInt64(_mpv, "video-params/h") ?? 0;
             double fps = LibMpvInterop.GetPropertyDouble(_mpv, "estimated-vf-fps") ?? 0;
             double bitrate = LibMpvInterop.GetPropertyDouble(_mpv, "video-bitrate") ?? 0;
+            double audioBitrate = LibMpvInterop.GetPropertyDouble(_mpv, "audio-bitrate") ?? 0;
+            double totalStreamMbps = Math.Max(0, (bitrate + audioBitrate) / 1_000_000.0);
             double mbps = bitrate > 0 ? bitrate / 1_000_000.0 : _srtBridge.RecvMbps;
             long drops = LibMpvInterop.GetPropertyInt64(_mpv, "frame-drop-count") ?? 0;
             long frames = LibMpvInterop.GetPropertyInt64(_mpv, "estimated-frame-number") ?? 0;
+
+            if (idle || paused)
+            {
+                CurrentNetworkMbps = _pendingConfig?.Kind == SourceKind.Srt && _srtBridge.IsConnected ? _srtBridge.RecvMbps : 0;
+                CurrentLocalReadMbps = 0;
+            }
+            else if (_pendingConfig?.Kind == SourceKind.Srt)
+            {
+                CurrentNetworkMbps = _srtBridge.RecvMbps > 0 ? _srtBridge.RecvMbps : totalStreamMbps;
+                CurrentLocalReadMbps = 0;
+            }
+            else if (_pendingConfig?.Kind is SourceKind.Rtmp or SourceKind.Hls)
+            {
+                CurrentNetworkMbps = totalStreamMbps;
+                CurrentLocalReadMbps = 0;
+            }
+            else
+            {
+                CurrentNetworkMbps = 0;
+                CurrentLocalReadMbps = totalStreamMbps;
+            }
 
             string stats;
             if (idle)

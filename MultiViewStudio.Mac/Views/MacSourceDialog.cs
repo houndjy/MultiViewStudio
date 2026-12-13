@@ -94,6 +94,22 @@ public sealed class MacSourceDialog : Window
         _omtList.SelectionChanged += (_, _) => { if (_omtList.SelectedItem is string s && !s.StartsWith("(")) _privUrlBox.Text = s; };
         var rescanBtn = new Button { Content = "OMT 스캔" };
         rescanBtn.Click += (_, _) => RefreshOmt();
+        var omtBox = new StackPanel { Spacing = 6, Children = { _omtList, _omtPreviewCheck } };
+
+        void UpdateProtoVisibility()
+        {
+            bool isOmt = _rOmt.IsChecked == true;
+            bool isSrt = _rSrt.IsChecked == true;
+            omtBox.IsVisible = isOmt;
+            rescanBtn.IsVisible = isOmt;
+            srtRow.IsVisible = isSrt;
+        }
+        _rOmt.IsCheckedChanged += (_, _) => UpdateProtoVisibility();
+        _rSrt.IsCheckedChanged += (_, _) => UpdateProtoVisibility();
+        _rRtmp.IsCheckedChanged += (_, _) => UpdateProtoVisibility();
+        _rHls.IsCheckedChanged += (_, _) => UpdateProtoVisibility();
+        UpdateProtoVisibility();
+
         var privPanel = new StackPanel
         {
             Spacing = 8,
@@ -101,8 +117,7 @@ public sealed class MacSourceDialog : Window
             Children =
             {
                 new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { _rOmt, _rSrt, _rRtmp, _rHls, rescanBtn } },
-                _omtList,
-                _omtPreviewCheck,
+                omtBox,
                 _privUrlBox,
                 srtRow
             }

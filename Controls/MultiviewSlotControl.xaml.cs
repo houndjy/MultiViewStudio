@@ -57,12 +57,17 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
     private bool _blackLogged;
     private DateTime _lastHwndBlackCheckUtc = DateTime.MinValue;
     private bool _lastHwndBlackResult;
+    private long _webRxBytesWindow;
+    private DateTime _lastWebRxSampleUtc = DateTime.UtcNow;
+    private double _webCurrentMbps;
     private readonly Random _rng = new();
     private bool _disposed;
 
     public int SlotIndex { get; private set; }
     public SlotConfig Config => _config;
     public bool IsEditingName => NameBox.IsKeyboardFocusWithin || UrlBox.IsKeyboardFocusWithin;
+    public bool IsSleeping => _isSleeping;
+    public bool HasActiveNdi => !_isSleeping && _config.Kind == SourceKind.Ndi && _ndiEngine?.IsConnected == true;
 
     public event Action<int, bool>? AudioToggleRequested;
     public event Action<int>? SourceConfigRequested;
@@ -126,6 +131,45 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         if (!_isSleeping && !string.IsNullOrWhiteSpace(_config.Url) && _config.Kind is SourceKind.Omt or SourceKind.Ndi)
             LoadActiveSource();
     }
+
+    public void SetSleeping(bool sleep)
+    {
+        if (_config.Kind == SourceKind.Empty || string.IsNullOrWhiteSpace(_config.Url))
+            return;
+        if (_isSleeping == sleep) return;
+        _isSleeping = sleep;
+        UpdateHeaderAndChrome();
+        LoadActiveSource();
+    }
+
+    public double GetCurrentNetworkMbps()
+    {
+        if (_isSleeping || _config.Kind == SourceKind.Empty || string.IsNullOrWhiteSpace(_config.Url))
+            return 0;
+
+        if (_config.Kind == SourceKind.Omt)
+            return _omtEngine?.CurrentMbps ?? 0;
+
+        if (_config.Kind is SourceKind.Srt or SourceKind.Rtmp or SourceKind.Hls)
+            return _mpvHost?.CurrentNetworkMbps ?? 0;
+
+        if (_config.Kind == SourceKind.Web && _webInitialized)
+        {
+            var now = DateTime.UtcNow;
+            double sec = (now - _lastWebRxSampleUtc).TotalSeconds;
+            if (sec >= 0.8)
+            {
+                long bytes = Interlocked.Exchange(ref _webRxBytesWindow, 0);
+                _lastWebRxSampleUtc = now;
+                _webCurrentMbps = (bytes * 8.0) / (sec * 1_000_000.0);
+            }
+            return _webCurrentMbps;
+        }
+        return 0;
+    }
+
+    public double GetLocalDiskReadMbps() =>
+        !_isSleeping && _config.Kind == SourceKind.Local ? (_mpvHost?.CurrentLocalReadMbps ?? 0) : 0;
 
     private void UpdateHeaderAndChrome()
     {
@@ -424,21 +468,37 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
                     }
                 };
 
-                // Keep slot URL display and config synced when navigating inside the slot
+                // Keep slot URL display and config synced when navigating inside the slot (mask sensitive query tokens)
                 WebPlayer.CoreWebView2.SourceChanged += (_, _) =>
                 {
                     var currentUri = WebPlayer.Source?.ToString();
                     if (!string.IsNullOrWhiteSpace(currentUri) &&
                         !currentUri.Equals("about:blank", StringComparison.OrdinalIgnoreCase))
                     {
+                        var safeUri = Services.SecretProtector.SanitizeUrlForLogs(currentUri);
                         Dispatcher.Invoke(() =>
                         {
                             _config.Url = currentUri;
                             if (!UrlBox.IsKeyboardFocusWithin)
-                                UrlBox.Text = currentUri;
-                            UrlBox.ToolTip = currentUri;
+                                UrlBox.Text = safeUri;
+                            UrlBox.ToolTip = safeUri;
                         });
                     }
+                };
+
+                // Lightweight WebView2 network RX byte counter for accurate APP Mbps monitoring
+                WebPlayer.CoreWebView2.WebResourceResponseReceived += (_, args) =>
+                {
+                    try
+                    {
+                        if (args.Response?.Headers != null &&
+                            args.Response.Headers.Contains("Content-Length") &&
+                            long.TryParse(args.Response.Headers.GetHeader("Content-Length"), out long cl) && cl > 0)
+                        {
+                            Interlocked.Add(ref _webRxBytesWindow, cl);
+                        }
+                    }
+                    catch { }
                 };
 
                 WebPlayer.CoreWebView2.NavigationCompleted += async (_, _) =>
@@ -822,9 +882,16 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
     private bool SampleHwndBlackThrottled(IntPtr hwnd)
     {
         if (!IsBlackDetectionActiveForSlot() || hwnd == IntPtr.Zero) return false;
-        if ((DateTime.UtcNow - _lastHwndBlackCheckUtc).TotalMilliseconds < 950)
+        // Stagger per slot (SlotIndex * 110ms) so 9 slots never invoke PrintWindow on the same UI tick
+        var now = DateTime.UtcNow;
+        if (_lastHwndBlackCheckUtc == DateTime.MinValue)
+        {
+            _lastHwndBlackCheckUtc = now.AddMilliseconds(-(950 - SlotIndex * 110));
+            return false;
+        }
+        if ((now - _lastHwndBlackCheckUtc).TotalMilliseconds < 950)
             return _lastHwndBlackResult;
-        _lastHwndBlackCheckUtc = DateTime.UtcNow;
+        _lastHwndBlackCheckUtc = now;
         _lastHwndBlackResult = Services.BlackEventLogger.IsHwndAllBlack(hwnd);
         return _lastHwndBlackResult;
     }
@@ -953,6 +1020,30 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
     private void SyncBtn_Click(object sender, RoutedEventArgs e) => SyncToLiveOrReload();
     private void ConfigBtn_Click(object sender, RoutedEventArgs e) => SourceConfigRequested?.Invoke(SlotIndex);
     private void MaxBtn_Click(object sender, RoutedEventArgs e) => MaximizeToggleRequested?.Invoke(SlotIndex);
+
+    // Header Right-Click Context Menu Handlers
+    private void CtxSolo_Click(object sender, RoutedEventArgs e) => AudioToggleRequested?.Invoke(SlotIndex, false);
+    private void CtxMulti_Click(object sender, RoutedEventArgs e) => AudioToggleRequested?.Invoke(SlotIndex, true);
+    private void CtxSync_Click(object sender, RoutedEventArgs e) => SyncToLiveOrReload();
+    private void CtxSleep_Click(object sender, RoutedEventArgs e) => SleepBtn_Click(sender, e);
+    private void CtxMax_Click(object sender, RoutedEventArgs e) => MaximizeToggleRequested?.Invoke(SlotIndex);
+    private void CtxConfig_Click(object sender, RoutedEventArgs e) => SourceConfigRequested?.Invoke(SlotIndex);
+    private void CtxCopyUrl_Click(object sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrWhiteSpace(_config.Url))
+            try { Clipboard.SetText(_config.Url); } catch { }
+    }
+    private void CtxClearSlot_Click(object sender, RoutedEventArgs e)
+    {
+        _config.Kind = SourceKind.Empty;
+        _config.PlatformLabel = "NONE";
+        _config.Url = "";
+        _config.Name = $"CH {SlotIndex + 1}";
+        _isSleeping = false;
+        UpdateHeaderAndChrome();
+        LoadActiveSource();
+        ConfigChanged?.Invoke();
+    }
     private void Placeholder_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
         if (_settings.HoverLock) { e.Handled = true; return; }

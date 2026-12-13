@@ -150,7 +150,7 @@
                 <TextBox x:Name="HttpApiKeyInput" Style="{StaticResource MvTextBoxStyle}" FontFamily="Consolas" Padding="6,3" ToolTip="설정 시 X-Api-Key 헤더 또는 ?key= 파라미터가 일치하는 로컬 요청만 허용" />
               </DockPanel>
               <TextBlock FontFamily="Consolas" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" LineHeight="16">
-                POST http://127.0.0.1:8090/api/audio/solo/1   (1~9 오디오 솔로)&#x0a;POST http://127.0.0.1:8090/api/audio/mute     (전체 음소거)&#x0a;POST http://127.0.0.1:8090/api/layout/3x3     (2x2, 3x3, 2+4)
+                POST http://127.0.0.1:8090/api/audio/solo/1   (1~9 오디오 솔로)&#x0a;POST http://127.0.0.1:8090/api/audio/mute     (전체 음소거)&#x0a;POST http://127.0.0.1:8090/api/layout/2+5     (2x2, 3x3, 2+5)
               </TextBlock>
             </StackPanel>
           </Border>
@@ -176,11 +176,15 @@
       </TabItem>
     </TabControl>
 
-    <Border Grid.Row="2" Background="{DynamicResource TopbarBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="0,1,0,0" Padding="16,10">
-      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-        <Button Content="취소" Style="{StaticResource MvButtonStyle}" Margin="0,0,8,0" Click="Cancel_Click" />
-        <Button Content="저장 및 적용" Style="{StaticResource MvAccentButtonStyle}" Width="105" Click="Save_Click" />
-      </StackPanel>
+    <Border Grid.Row="2" Background="{DynamicResource TopbarBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="0,1,0,0" Padding="14,9">
+      <DockPanel>
+        <TextBlock x:Name="RuntimeDiagText" DockPanel.Dock="Left" Text="" FontFamily="Consolas" FontSize="10.5"
+                   Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" Margin="0,0,12,0" />
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+          <Button Content="취소" Style="{StaticResource MvButtonStyle}" Margin="0,0,8,0" Click="Cancel_Click" />
+          <Button Content="저장 및 적용" Style="{StaticResource MvAccentButtonStyle}" Width="105" Click="Save_Click" />
+        </StackPanel>
+      </DockPanel>
     </Border>
   </Grid>
 </Window>

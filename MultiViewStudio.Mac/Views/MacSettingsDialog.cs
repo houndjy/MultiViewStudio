@@ -163,6 +163,23 @@ public sealed class MacSettingsDialog : Window
             Close(true);
         };
 
+        bool hasOmt = File.Exists(Path.Combine(AppContext.BaseDirectory, "libomt.dylib")) || File.Exists(Path.Combine(AppContext.BaseDirectory, "libvmx.dylib"));
+        bool hasMpv = Engines.MacMpvHelper.FindMpvBinary() != null;
+        var diagText = new TextBlock
+        {
+            Text = $"WKWebView ✓ · OMT {(hasOmt ? "✓" : "✗")} · mpv (SRT/RTMP) {(hasMpv ? "✓" : "✗")}",
+            FontFamily = new FontFamily("Menlo, Consolas, monospace"),
+            FontSize = 10.5,
+            Opacity = 0.72,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var footerDock = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
+        var actionBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { cancelBtn, saveBtn } };
+        DockPanel.SetDock(actionBtns, Dock.Right);
+        footerDock.Children.Add(actionBtns);
+        footerDock.Children.Add(diagText);
+
         var body = new StackPanel
         {
             Spacing = 10,
@@ -220,14 +237,7 @@ public sealed class MacSettingsDialog : Window
                     Padding = new Thickness(10),
                     Child = shortcutGuide
                 },
-                new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    Spacing = 8,
-                    HorizontalAlignment = HorizontalAlignment.Right,
-                    Margin = new Thickness(0, 6, 0, 0),
-                    Children = { cancelBtn, saveBtn }
-                }
+                footerDock
             }
         };
 

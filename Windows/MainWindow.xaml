@@ -29,7 +29,10 @@
           <Border Width="26" Height="26" CornerRadius="6" Background="{DynamicResource AccentBrush}" Margin="0,0,7,0" ToolTip="MultiView Studio">
             <TextBlock Text="MV" Foreground="White" FontWeight="Bold" FontSize="11" HorizontalAlignment="Center" VerticalAlignment="Center" />
           </Border>
-          <TextBlock Text="MultiView" FontSize="12.5" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,8,0" />
+          <TextBlock Text="MultiView" FontSize="12.5" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,5,0" />
+          <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="4" Padding="4,1" Margin="0,0,7,0" VerticalAlignment="Center">
+            <TextBlock x:Name="VersionBadgeText" Text="v1.0.12" FontFamily="Consolas" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" />
+          </Border>
 
           <Border Width="1" Height="20" Background="{DynamicResource BorderBrushTheme}" Margin="0,0,8,0" />
 
@@ -75,6 +78,7 @@
           <Button x:Name="BtnClean" Content="클린" Style="{StaticResource MvButtonStyle}" Padding="7,3" Margin="0,0,3,0" ToolTip="클린뷰 헤더 숨김 (H)" Click="ToggleClean_Click" />
           <Button x:Name="BtnFullscreen" Content="⛶ 전체" Style="{StaticResource MvButtonStyle}" Padding="7,3" Margin="0,0,3,0" ToolTip="전체화면 모드 (F11)" Click="ToggleFullscreen_Click" />
           <Button x:Name="BtnSyncAll" Content="동기화" Style="{StaticResource MvButtonStyle}" Padding="7,3" Margin="0,0,3,0" ToolTip="모든 라이브 스트림 최신 시점으로 동기화" Click="SyncAll_Click" />
+          <Button x:Name="BtnSleepAll" Content="⏸ 절전" Style="{StaticResource MvButtonStyle}" Padding="7,3" Margin="0,0,3,0" ToolTip="모든 슬롯 일괄 절전 / 일괄 복귀 (CPU·GPU·트래픽 절약)" Click="ToggleSleepAll_Click" />
           <Button x:Name="BtnNewWin" Content="+ 창" Style="{StaticResource MvButtonStyle}" Padding="7,3" Margin="0,0,3,0" ToolTip="보조 모니터용 새 멀티뷰 창 열기" Click="NewWindow_Click" />
           <Button x:Name="BtnPin" Content="📌" Style="{StaticResource MvButtonStyle}" Padding="7,3" Margin="0,0,3,0" ToolTip="항상 위에 고정" Click="TogglePin_Click" />
 
@@ -103,7 +107,8 @@
 
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
           <Button x:Name="UpdateLinkBtn" Content="" Style="{StaticResource MvAccentButtonStyle}" Padding="7,1" Margin="0,0,10,0" Visibility="Collapsed" Click="UpdateLinkBtn_Click" />
-          <TextBlock x:Name="StatusPerf" Text="CPU 0%  |  RAM 0.0 GB  |  NET 0.0 Mbps" FontFamily="Consolas" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" />
+          <TextBlock x:Name="StatusPerf" Text="CPU 0%  |  RAM 0.0 GB  |  APP 0.0 Mbps  |  NET 0.0 Mbps" FontFamily="Consolas" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center"
+                     ToolTip="APP: 멀티뷰 앱 수신 트래픽 (OMT·NDI·SRT·RTMP·HLS·웹)  |  NET: PC 전체 네트워크 수신 트래픽" />
         </StackPanel>
       </DockPanel>
     </Border>

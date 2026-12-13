@@ -34,6 +34,20 @@
               MouseLeftButtonDown="Header_MouseLeftButtonDown"
               MouseLeftButtonUp="Header_MouseLeftButtonUp"
               MouseMove="Header_MouseMove">
+        <Border.ContextMenu>
+          <ContextMenu>
+            <MenuItem Header="🔊 오디오 솔로" Click="CtxSolo_Click" />
+            <MenuItem Header="🎧 동시 청취 토글" Click="CtxMulti_Click" />
+            <Separator />
+            <MenuItem Header="↻ 동기화 / 새로고침" Click="CtxSync_Click" />
+            <MenuItem Header="⏸ 절전 / 재개" Click="CtxSleep_Click" />
+            <MenuItem Header="⛶ 확대 / 복귀" Click="CtxMax_Click" />
+            <Separator />
+            <MenuItem Header="⚙ 소스 설정..." Click="CtxConfig_Click" />
+            <MenuItem Header="📋 주소 복사" Click="CtxCopyUrl_Click" />
+            <MenuItem Header="🗑 슬롯 비우기" Click="CtxClearSlot_Click" />
+          </ContextMenu>
+        </Border.ContextMenu>
         <DockPanel LastChildFill="True">
           <!-- Left: Slot Number Button + Platform Badge -->
           <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
