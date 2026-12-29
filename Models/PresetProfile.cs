@@ -46,6 +46,22 @@ public class PresetProfile
 
     public void EnsureNineSlots()
     {
+        Slots ??= new List<SlotConfig>();
+        if (Slots.Count > 9)
+            Slots.RemoveRange(9, Slots.Count - 9);
+        for (int i = 0; i < Slots.Count; i++)
+        {
+            if (Slots[i] == null)
+            {
+                Slots[i] = new SlotConfig
+                {
+                    Index = i,
+                    Name = $"CH {i + 1}",
+                    Kind = SourceKind.Empty,
+                    PlatformLabel = "NONE"
+                };
+            }
+        }
         while (Slots.Count < 9)
         {
             int idx = Slots.Count;

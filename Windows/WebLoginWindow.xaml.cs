@@ -8,20 +8,31 @@ namespace MultiViewStudio.Windows;
 public partial class WebLoginWindow : Window
 {
     private readonly bool _preferEmbedded;
+    private readonly bool _inPrivate;
 
-    public WebLoginWindow(bool preferEmbedded)
+    public WebLoginWindow(bool preferEmbedded, bool inPrivate = false)
     {
         _preferEmbedded = preferEmbedded;
+        _inPrivate = inPrivate;
         InitializeComponent();
         Loaded += WebLoginWindow_Loaded;
+        Closed += (_, _) =>
+        {
+            try
+            {
+                WebView2SharedEnvironment.UnregisterCore(LoginWebView.CoreWebView2);
+                LoginWebView.Dispose();
+            }
+            catch { }
+        };
     }
 
     private async void WebLoginWindow_Loaded(object sender, RoutedEventArgs e)
     {
         try
         {
-            var env = await WebView2SharedEnvironment.GetOrCreateAsync(_preferEmbedded);
-            await LoginWebView.EnsureCoreWebView2Async(env);
+            await WebView2SharedEnvironment.EnsureInitializedAsync(LoginWebView, _preferEmbedded, _inPrivate);
+            if (LoginWebView.CoreWebView2 == null) return;
             WebView2SharedEnvironment.ApplySecuritySettings(LoginWebView.CoreWebView2);
             LoginWebView.CoreWebView2.SourceChanged += (_, _) =>
             {

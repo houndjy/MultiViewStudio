@@ -33,21 +33,26 @@ public sealed class MacSourceDialog : Window
     public MacSourceDialog(int slotIndex, SlotConfig existing, AppSettings? settings = null)
     {
         ResultConfig = existing.Clone();
-        Title = $"CH {slotIndex + 1} 소스 설정";
+        _webPlatform = string.IsNullOrWhiteSpace(ResultConfig.PlatformLabel) || ResultConfig.Kind != SourceKind.Web
+            ? "YouTube" : ResultConfig.PlatformLabel;
+        bool isEn = string.Equals(settings?.Language, "en", StringComparison.OrdinalIgnoreCase);
+        Title = isEn ? $"CH {slotIndex + 1} Source Settings" : $"CH {slotIndex + 1} 소스 설정";
         Width = 620;
         Height = 560;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
-        _nameBox = new TextBox { Text = ResultConfig.Name, Watermark = "표시 이름" };
+        _nameBox = new TextBox { Text = ResultConfig.Name, Watermark = isEn ? "Display Name" : "표시 이름" };
         _gainSlider = new Slider { Minimum = 0, Maximum = 200, Value = ResultConfig.VolumeGain };
+        var gainLabel = new TextBlock { Text = $"{ResultConfig.VolumeGain}%", FontFamily = new FontFamily("Menlo, Consolas, monospace"), FontSize = 12, FontWeight = FontWeight.SemiBold };
+        _gainSlider.PropertyChanged += (_, e) => { if (e.Property == Slider.ValueProperty) gainLabel.Text = $"{(int)_gainSlider.Value}%"; };
 
         // Web Tab
         _webUrlBox = new TextBox { Text = ResultConfig.Kind == SourceKind.Web ? ResultConfig.Url : "", Watermark = "https://..." };
-        _webCropCheck = new CheckBox { Content = "웹 UI 크롭(영상만 확대)", IsChecked = ResultConfig.WebCropEnabled };
+        _webCropCheck = new CheckBox { Content = isEn ? "Web UI Crop (isolate video)" : "웹 UI 크롭(영상만 확대)", IsChecked = ResultConfig.WebCropEnabled };
         var pills = new WrapPanel { Orientation = Orientation.Horizontal };
         foreach (var (p, u) in new[]
         {
-            ("YouTube", "https://www.youtube.com/watch?v="),
+            ("YouTube", "https://www.youtube.com/live"),
             ("Twitch", "https://www.twitch.tv/"),
             ("SOOP", "https://play.sooplive.co.kr/"),
             ("Kick", "https://kick.com/"),
@@ -92,8 +97,8 @@ public sealed class MacSourceDialog : Window
             }
         };
         _omtList.SelectionChanged += (_, _) => { if (_omtList.SelectedItem is string s && !s.StartsWith("(")) _privUrlBox.Text = s; };
-        var rescanBtn = new Button { Content = "OMT 스캔" };
-        rescanBtn.Click += (_, _) => RefreshOmt();
+        var rescanBtn = new Button { Content = isEn ? "Scan OMT" : "OMT 스캔" };
+        rescanBtn.Click += (_, _) => _ = RefreshOmtAsync();
         var omtBox = new StackPanel { Spacing = 6, Children = { _omtList, _omtPreviewCheck } };
 
         void UpdateProtoVisibility()
@@ -182,9 +187,9 @@ public sealed class MacSourceDialog : Window
             Margin = new Thickness(12, 10, 12, 6),
             Children =
             {
-                new TextBlock { Text = "표시 이름", FontWeight = FontWeight.SemiBold, FontSize = 12 },
+                new TextBlock { Text = isEn ? "Display Name" : "표시 이름", FontWeight = FontWeight.SemiBold, FontSize = 12 },
                 _nameBox,
-                new TextBlock { Text = "볼륨 보정 (0~200%)", FontWeight = FontWeight.SemiBold, FontSize = 12 },
+                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { new TextBlock { Text = isEn ? "Volume Gain (0~200%):" : "볼륨 보정 (0~200%):", FontWeight = FontWeight.SemiBold, FontSize = 12 }, gainLabel } },
                 _gainSlider
             }
         };
@@ -197,13 +202,15 @@ public sealed class MacSourceDialog : Window
         root.Children.Add(_tabs);
         Content = root;
 
-        RefreshOmt();
+        _ = RefreshOmtAsync();
     }
 
-    private void RefreshOmt()
+    private async Task RefreshOmtAsync()
     {
         _omtList.Items.Clear();
-        var list = MacOmtDiscoveryService.DiscoverSources();
+        _omtList.Items.Add("(LAN OMT 스캔 중...)");
+        var list = await Task.Run(MacOmtDiscoveryService.DiscoverSources);
+        _omtList.Items.Clear();
         if (list.Count == 0) _omtList.Items.Add("(LAN OMT 소스 미탐색 — 직접 URI 입력 가능)");
         else foreach (var s in list) _omtList.Items.Add(s);
     }
@@ -228,7 +235,7 @@ public sealed class MacSourceDialog : Window
             {
                 ResultConfig.Kind = SourceKind.Srt;
                 ResultConfig.PlatformLabel = "SRT";
-                ResultConfig.SrtLatencyMs = int.TryParse(_srtLatencyBox.Text, out int lat) ? lat : 120;
+                ResultConfig.SrtLatencyMs = int.TryParse(_srtLatencyBox.Text, out int lat) ? Math.Clamp(lat, 20, 8000) : 120;
                 ResultConfig.SrtStreamId = _srtStreamIdBox.Text?.Trim() ?? "";
                 ResultConfig.SrtPassphrase = _srtPassBox.Text?.Trim() ?? "";
             }
@@ -246,7 +253,8 @@ public sealed class MacSourceDialog : Window
             ResultConfig.Kind = SourceKind.Local;
             ResultConfig.PlatformLabel = "LOCAL";
             ResultConfig.Url = _localFileBox.Text?.Trim() ?? "";
-            ResultConfig.LocalWatchFolder = Path.GetDirectoryName(ResultConfig.Url) ?? ResultConfig.LocalWatchFolder;
+            var dir = !string.IsNullOrWhiteSpace(ResultConfig.Url) ? Path.GetDirectoryName(ResultConfig.Url) : null;
+            if (!string.IsNullOrWhiteSpace(dir)) ResultConfig.LocalWatchFolder = dir;
             ResultConfig.LocalLoop = _localLoopCheck.IsChecked == true;
         }
         Close(true);

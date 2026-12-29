@@ -34,6 +34,12 @@ public static class UpdateCheckerService
         }
     }
 
+    public static bool IsTrustedReleaseUrl(string? url) =>
+        !string.IsNullOrWhiteSpace(url) &&
+        Uri.TryCreate(url, UriKind.Absolute, out var u) &&
+        u.Scheme == Uri.UriSchemeHttps &&
+        u.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase);
+
     public static async Task<(bool HasUpdate, string LatestTag, string ReleaseUrl)> CheckAsync()
     {
         try
@@ -45,7 +51,10 @@ public static class UpdateCheckerService
                 if (!string.IsNullOrWhiteSpace(cached.LatestTag) &&
                     CompareSemVer(cached.LatestTag, CurrentVersionTag) > 0)
                 {
-                    return (true, cached.LatestTag, cached.ReleaseUrl);
+                    var safeCachedUrl = IsTrustedReleaseUrl(cached.ReleaseUrl)
+                        ? cached.ReleaseUrl
+                        : "https://github.com/houndjy/MultiViewStudio/releases";
+                    return (true, cached.LatestTag, safeCachedUrl);
                 }
                 return (false, CurrentVersionTag, "");
             }
@@ -69,7 +78,8 @@ public static class UpdateCheckerService
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
             var tag = root.TryGetProperty("tag_name", out var t) ? t.GetString() ?? "" : "";
-            var url = root.TryGetProperty("html_url", out var u) ? u.GetString() ?? "https://github.com/houndjy/MultiViewStudio/releases" : "";
+            var rawUrl = root.TryGetProperty("html_url", out var u) ? u.GetString() ?? "" : "";
+            var url = IsTrustedReleaseUrl(rawUrl) ? rawUrl : "https://github.com/houndjy/MultiViewStudio/releases";
 
             TryWriteCache(new UpdateCacheEntry
             {

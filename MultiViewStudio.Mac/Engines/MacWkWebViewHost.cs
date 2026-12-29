@@ -33,11 +33,29 @@ public sealed class MacWkWebViewHost : NativeControlHost
     private IntPtr _wkWebView;
     private string? _pendingUrl;
     private string? _pendingLocalFile;
+    private bool _pendingLocalLoop = true;
+    private double _pendingLocalSpeed = 1.0;
     private string? _tempLocalHtml;
     private bool _isMuted = true;
     private int _gain = 100;
     private bool _cropEnabled;
     private bool _hoverLocked;
+
+    public static void ClearAllWebsiteData()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        EnsureWebKitLoaded();
+        try
+        {
+            var storeCls = objc_getClass("WKWebsiteDataStore");
+            var defStore = SendPtr(storeCls, sel_registerName("defaultDataStore"));
+            var allTypes = SendPtr(storeCls, sel_registerName("allWebsiteDataTypes"));
+            var dateCls = objc_getClass("NSDate");
+            var epoch = SendPtr(dateCls, sel_registerName("distantPast"));
+            SendPtr(defStore, sel_registerName("removeDataOfTypes:modifiedSince:completionHandler:"), allTypes, epoch, IntPtr.Zero);
+        }
+        catch { }
+    }
 
     private static void EnsureWebKitLoaded()
     {
@@ -106,6 +124,8 @@ public sealed class MacWkWebViewHost : NativeControlHost
                 sel_registerName("initWithSource:injectionTime:forMainFrameOnly:"),
                 CreateNSString(initJs), 0, false);
             SendVoidPtr(ucc, sel_registerName("addUserScript:"), scriptObj);
+            // Release +1 owned Objective-C objects after WKWebViewConfiguration retains them
+            SendPtr(scriptObj, sel_registerName("release"));
 
             var wvCls = objc_getClass("WKWebView");
             var frame = new CGRect { X = 0, Y = 0, Width = 320, Height = 180 };
@@ -113,9 +133,10 @@ public sealed class MacWkWebViewHost : NativeControlHost
                 SendPtr(wvCls, sel_registerName("alloc")),
                 sel_registerName("initWithFrame:configuration:"),
                 frame, cfg);
+            SendPtr(cfg, sel_registerName("release"));
 
             if (!string.IsNullOrWhiteSpace(_pendingLocalFile))
-                LoadLocalVideoInternal(_pendingLocalFile);
+                LoadLocalVideoInternal(_pendingLocalFile, _pendingLocalLoop, _pendingLocalSpeed);
             else if (!string.IsNullOrWhiteSpace(_pendingUrl))
                 NavigateInternal(_pendingUrl);
 
@@ -148,12 +169,38 @@ public sealed class MacWkWebViewHost : NativeControlHost
             NavigateInternal(url);
     }
 
-    public void LoadLocalVideo(string filePath)
+    public void LoadLocalVideo(string filePath, bool loop = true, double speed = 1.0)
     {
         _pendingUrl = null;
         _pendingLocalFile = filePath;
+        _pendingLocalLoop = loop;
+        _pendingLocalSpeed = speed > 0 ? speed : 1.0;
         if (_wkWebView != IntPtr.Zero && OperatingSystem.IsMacOS())
-            LoadLocalVideoInternal(filePath);
+            LoadLocalVideoInternal(filePath, _pendingLocalLoop, _pendingLocalSpeed);
+    }
+
+    public void Unload()
+    {
+        _pendingUrl = null;
+        _pendingLocalFile = null;
+        _isMuted = true;
+        CleanupTempLocalHtml();
+        if (_wkWebView != IntPtr.Zero && OperatingSystem.IsMacOS())
+        {
+            try
+            {
+                EvalJs("document.querySelectorAll('video,audio').forEach(m=>{try{m.pause();m.muted=true;m.src='';}catch{}});");
+                SendPtr(_wkWebView, sel_registerName("stopLoading"));
+                var nsUrl = SendPtr(objc_getClass("NSURL"), sel_registerName("URLWithString:"), CreateNSString("about:blank"));
+                if (nsUrl != IntPtr.Zero)
+                {
+                    var req = SendPtr(objc_getClass("NSURLRequest"), sel_registerName("requestWithURL:"), nsUrl);
+                    if (req != IntPtr.Zero)
+                        SendPtr(_wkWebView, sel_registerName("loadRequest:"), req);
+                }
+            }
+            catch { }
+        }
     }
 
     private void NavigateInternal(string rawUrl)
@@ -166,32 +213,51 @@ public sealed class MacWkWebViewHost : NativeControlHost
                 !url.StartsWith("about:", StringComparison.OrdinalIgnoreCase))
                 url = "https://" + url;
 
+            if (Uri.TryCreate(url, UriKind.Absolute, out var parsed))
+                url = parsed.AbsoluteUri;
+
             var nsUrl = SendPtr(objc_getClass("NSURL"), sel_registerName("URLWithString:"), CreateNSString(url));
+            if (nsUrl == IntPtr.Zero) return;
             var req = SendPtr(objc_getClass("NSURLRequest"), sel_registerName("requestWithURL:"), nsUrl);
+            if (req == IntPtr.Zero) return;
             SendPtr(_wkWebView, sel_registerName("loadRequest:"), req);
             ApplyAudioAndCrop();
         }
         catch { }
     }
 
-    private void LoadLocalVideoInternal(string filePath)
+    private void LoadLocalVideoInternal(string filePath, bool loop, double speed)
     {
         try
         {
             CleanupTempLocalHtml();
             var fileUri = new Uri(filePath).AbsoluteUri;
+            var loopAttr = loop ? " loop" : "";
+            var spdStr = Math.Clamp(speed > 0 ? speed : 1.0, 0.5, 2.0).ToString(System.Globalization.CultureInfo.InvariantCulture);
             var html = $$"""
                 <!DOCTYPE html><html><body style="margin:0;background:#000;overflow:hidden;display:flex;align-items:center;justify-content:center;width:100vw;height:100vh;">
-                <video id="mv_local_vid" src="{{fileUri}}" autoplay loop playsinline muted style="width:100%;height:100%;object-fit:contain;"></video>
+                <video id="mv_local_vid" src="{{fileUri}}" autoplay{{loopAttr}} playsinline muted style="width:100%;height:100%;object-fit:contain;"></video>
+                <script>const v=document.getElementById('mv_local_vid');if(v){v.addEventListener('loadedmetadata',()=>{v.playbackRate={{spdStr}};});}</script>
                 </body></html>
                 """;
-            // Modern macOS WKWebView blocks file:// media inside loadHTMLString; use loadFileURL:allowingReadAccessToURL:
-            _tempLocalHtml = Path.Combine(Path.GetTempPath(), $"mv_local_{Guid.NewGuid():N}.html");
-            File.WriteAllText(_tempLocalHtml, html, System.Text.Encoding.UTF8);
+            // Place temp HTML beside video (or temp dir) and scope allowingReadAccessToURL strictly to video's directory
+            var videoDir = Path.GetDirectoryName(filePath);
+            string htmlDir = (!string.IsNullOrWhiteSpace(videoDir) && Directory.Exists(videoDir)) ? videoDir : Path.GetTempPath();
+            try
+            {
+                _tempLocalHtml = Path.Combine(htmlDir, $".mv_local_{Guid.NewGuid():N}.html");
+                File.WriteAllText(_tempLocalHtml, html, System.Text.Encoding.UTF8);
+            }
+            catch
+            {
+                _tempLocalHtml = Path.Combine(Path.GetTempPath(), $"mv_local_{Guid.NewGuid():N}.html");
+                File.WriteAllText(_tempLocalHtml, html, System.Text.Encoding.UTF8);
+                htmlDir = "/";
+            }
 
             var nsUrlCls = objc_getClass("NSURL");
             var htmlFileUrl = SendPtr(nsUrlCls, sel_registerName("fileURLWithPath:"), CreateNSString(_tempLocalHtml));
-            var readAccessUrl = SendPtr(nsUrlCls, sel_registerName("fileURLWithPath:"), CreateNSString("/"));
+            var readAccessUrl = SendPtr(nsUrlCls, sel_registerName("fileURLWithPath:"), CreateNSString(htmlDir));
             SendPtr(_wkWebView, sel_registerName("loadFileURL:allowingReadAccessToURL:"), htmlFileUrl, readAccessUrl);
             ApplyAudioAndCrop();
         }
@@ -222,7 +288,7 @@ public sealed class MacWkWebViewHost : NativeControlHost
     public void ReloadOrSyncLive()
     {
         if (_wkWebView == IntPtr.Zero || !OperatingSystem.IsMacOS()) return;
-        EvalJs("document.querySelectorAll('video').forEach(v=>{if(v.seekable&&v.seekable.length>0){const e=v.seekable.end(v.seekable.length-1);if(isFinite(e)&&e-v.currentTime>1.5)v.currentTime=Math.max(0,e-0.5);}v.play().catch(()=>{});});");
+        EvalJs("(()=>{let live=false;document.querySelectorAll('video').forEach(v=>{if(v.readyState>=2)live=true;if(v.seekable&&v.seekable.length>0){const e=v.seekable.end(v.seekable.length-1);if(isFinite(e)&&e-v.currentTime>1.5){v.currentTime=Math.max(0,e-0.5);live=true;}}if(v.paused)v.play().catch(()=>{});});if(!live)location.reload();})();");
     }
 
     public void SetAudioAndCrop(bool unmuted, int gainPercent, bool cropEnabled, bool hoverLocked = false)
@@ -273,7 +339,7 @@ public sealed class MacWkWebViewHost : NativeControlHost
               const sid = '__mv_mac_crop__';
               let st = document.getElementById(sid);
               if (crop) {
-                if (!st) { st = document.createElement('style'); st.id = sid; document.head.appendChild(st); }
+                if (!st) { st = document.createElement('style'); st.id = sid; (document.head || document.documentElement).appendChild(st); }
                 st.textContent = 'html,body{overflow:hidden!important;background:#000!important;} video.__mv_c__{position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;object-fit:contain!important;z-index:2147483647!important;background:#000!important;}';
                 let best = null, area = 0;
                 document.querySelectorAll('video').forEach(v => { v.classList.remove('__mv_c__'); const r = v.getBoundingClientRect(); const a = (r.width||1)*(r.height||1); if (a > area) { area = a; best = v; } });

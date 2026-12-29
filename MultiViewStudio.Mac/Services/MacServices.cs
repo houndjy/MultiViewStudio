@@ -2,14 +2,31 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using System.Web;
 using libomtnet;
 using MultiViewStudio.Mac.Models;
 
 namespace MultiViewStudio.Mac.Services;
+
+public static partial class MacUrlSanitizer
+{
+    [GeneratedRegex(@"([?&](?:passphrase|streamid|pwd|password|token|access_token|secret|key|apikey|api_key|auth|sig)=)([^&\s]+)", RegexOptions.IgnoreCase)]
+    private static partial Regex QuerySecretRegex();
+
+    [GeneratedRegex(@"(://[^/\s:@]+:)([^/\s@]+)(@)", RegexOptions.IgnoreCase)]
+    private static partial Regex AuthoritySecretRegex();
+
+    public static string Sanitize(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return string.Empty;
+        return AuthoritySecretRegex().Replace(QuerySecretRegex().Replace(url, "$1***"), "$1***$3");
+    }
+}
 
 public static class MacPresetService
 {
@@ -46,9 +63,31 @@ public static class MacPresetService
         return new AppSettings();
     }
 
+    private static void WriteAtomic0600(string targetPath, string content)
+    {
+        var tmp = targetPath + $".{Guid.NewGuid():N}.tmp";
+        if (OperatingSystem.IsMacOS() || OperatingSystem.IsLinux())
+        {
+            using var fs = new FileStream(tmp, new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+            });
+            using var sw = new StreamWriter(fs, new UTF8Encoding(false));
+            sw.Write(content);
+        }
+        else
+        {
+            File.WriteAllText(tmp, content, new UTF8Encoding(false));
+        }
+        File.Move(tmp, targetPath, overwrite: true);
+    }
+
     public static void SaveSettings(AppSettings s)
     {
-        try { File.WriteAllText(SettingsPath, JsonSerializer.Serialize(s, JsonOpts)); } catch { }
+        try { WriteAtomic0600(SettingsPath, JsonSerializer.Serialize(s, JsonOpts)); } catch { }
     }
 
     private static readonly HashSet<string> LegacyDefaultSlotNames = new(StringComparer.OrdinalIgnoreCase)
@@ -103,7 +142,7 @@ public static class MacPresetService
 
     public static void SavePresets(List<PresetProfile> presets)
     {
-        try { File.WriteAllText(PresetsPath, JsonSerializer.Serialize(presets, JsonOpts)); } catch { }
+        try { WriteAtomic0600(PresetsPath, JsonSerializer.Serialize(presets, JsonOpts)); } catch { }
     }
 }
 
@@ -127,16 +166,17 @@ public sealed class MacHttpControlServer : IDisposable
 {
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
+    private readonly SemaphoreSlim _concurrency = new(16, 16);
     private string _apiKey = string.Empty;
 
     public bool IsRunning { get; private set; }
     public int Port { get; private set; }
 
-    public Func<object>? OnGetStatus;
+    public Func<Task<object>>? OnGetStatusAsync;
     public Action<int, bool>? OnSelectAudio;
     public Action? OnMuteAll;
     public Action<LayoutMode>? OnSetLayout;
-    public Action<string>? OnLoadPreset;
+    public Func<string, bool>? OnLoadPreset;
     public Action? OnSyncAll;
 
     public bool Start(int port, string? apiKey = null)
@@ -161,6 +201,7 @@ public sealed class MacHttpControlServer : IDisposable
         IsRunning = false;
         try { _cts?.Cancel(); } catch { }
         try { _listener?.Stop(); } catch { }
+        try { _cts?.Dispose(); } catch { }
         _listener = null;
         _cts = null;
     }
@@ -172,34 +213,62 @@ public sealed class MacHttpControlServer : IDisposable
             try
             {
                 var client = await _listener.AcceptTcpClientAsync(ct);
-                _ = Task.Run(() => HandleClientAsync(client), ct);
+                if (!await _concurrency.WaitAsync(0, ct))
+                {
+                    try { client.Dispose(); } catch { }
+                    continue;
+                }
+                _ = Task.Run(async () =>
+                {
+                    try { await HandleClientAsync(client, ct); }
+                    finally { _concurrency.Release(); }
+                }, CancellationToken.None);
             }
             catch { break; }
         }
     }
 
-    private async Task HandleClientAsync(TcpClient client)
+    private static bool ConstantTimeEquals(string? provided, string expected)
+    {
+        if (string.IsNullOrEmpty(provided)) return false;
+        var a = Encoding.UTF8.GetBytes(provided);
+        var b = Encoding.UTF8.GetBytes(expected);
+        return a.Length == b.Length && CryptographicOperations.FixedTimeEquals(a, b);
+    }
+
+    private async Task HandleClientAsync(TcpClient client, CancellationToken serverCt)
     {
         using (client)
+        using (var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(serverCt))
         {
+            timeoutCts.CancelAfter(2000);
+            var ct = timeoutCts.Token;
             try
             {
                 using var stream = client.GetStream();
                 using var reader = new StreamReader(stream, Encoding.UTF8, false, 1024, true);
-                var reqLine = await reader.ReadLineAsync();
-                if (string.IsNullOrWhiteSpace(reqLine)) return;
-                bool hasOrigin = false;
+                var reqLine = await reader.ReadLineAsync(ct);
+                if (string.IsNullOrWhiteSpace(reqLine) || reqLine.Length > 2048) return;
+                bool hasCrossSite = false;
                 string? providedKey = null;
                 string? hLine;
-                while (!string.IsNullOrEmpty(hLine = await reader.ReadLineAsync()))
+                int headerCount = 0;
+                while (!string.IsNullOrEmpty(hLine = await reader.ReadLineAsync(ct)))
                 {
-                    if (hLine.StartsWith("Origin:", StringComparison.OrdinalIgnoreCase)) hasOrigin = true;
+                    if (++headerCount > 48 || hLine.Length > 4096) return;
+                    if (hLine.StartsWith("Origin:", StringComparison.OrdinalIgnoreCase)) hasCrossSite = true;
+                    else if (hLine.StartsWith("Sec-Fetch-Site:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var site = hLine["Sec-Fetch-Site:".Length..].Trim();
+                        if (!site.Equals("none", StringComparison.OrdinalIgnoreCase)) hasCrossSite = true;
+                    }
                     else if (hLine.StartsWith("X-Api-Key:", StringComparison.OrdinalIgnoreCase))
                         providedKey = hLine["X-Api-Key:".Length..].Trim();
                 }
 
                 var parts = reqLine.Split(' ');
                 if (parts.Length < 2) return;
+                var method = parts[0].ToUpperInvariant();
                 var raw = parts[1];
                 var qIdx = raw.IndexOf('?');
                 var path = (qIdx >= 0 ? raw[..qIdx] : raw).TrimEnd('/').ToLowerInvariant();
@@ -210,15 +279,22 @@ public sealed class MacHttpControlServer : IDisposable
                 string reason = "OK";
                 object res = new { ok = true };
 
-                if (hasOrigin)
+                if (hasCrossSite)
                 {
                     code = 403; reason = "Forbidden"; res = new { ok = false, error = "Cross-origin browser requests are blocked" };
                 }
-                else if (!string.IsNullOrEmpty(_apiKey) && !string.Equals(providedKey, _apiKey, StringComparison.Ordinal))
+                else if (!string.IsNullOrEmpty(_apiKey) && !ConstantTimeEquals(providedKey, _apiKey))
                 {
                     code = 401; reason = "Unauthorized"; res = new { ok = false, error = "Invalid or missing X-Api-Key" };
                 }
-                else if (path == "/api/status") res = OnGetStatus?.Invoke() ?? new { ok = true };
+                else if (path == "/api/status")
+                {
+                    res = OnGetStatusAsync != null ? await OnGetStatusAsync() : new { ok = true };
+                }
+                else if (method != "POST")
+                {
+                    code = 405; reason = "Method Not Allowed"; res = new { ok = false, error = "Use POST for state-changing endpoints" };
+                }
                 else if (path == "/api/audio/mute") OnMuteAll?.Invoke();
                 else if (path.StartsWith("/api/audio/solo/"))
                 {
@@ -234,27 +310,39 @@ public sealed class MacHttpControlServer : IDisposable
                 }
                 else if (path.StartsWith("/api/layout/"))
                 {
-                    var m = path.Split('/').Last() switch
+                    LayoutMode? parsed = path.Split('/').Last() switch
                     {
                         "2x2" => LayoutMode.Grid2x2,
+                        "3x3" => LayoutMode.Grid3x3,
                         "2+5" or "2plus5" or "top2bottom5" or "2+4" or "2plus4" or "top2bottom4" => LayoutMode.Top2Bottom5,
-                        _ => LayoutMode.Grid3x3
+                        _ => null
                     };
-                    OnSetLayout?.Invoke(m);
+                    if (parsed is LayoutMode m) OnSetLayout?.Invoke(m);
+                    else { code = 400; reason = "Bad Request"; res = new { ok = false, error = "Layout must be 2x2, 3x3, or 2+5" }; }
                 }
                 else if (path == "/api/preset/load")
                 {
                     var name = query?["name"] ?? "";
-                    if (!string.IsNullOrWhiteSpace(name)) OnLoadPreset?.Invoke(name);
-                    res = new { ok = true, preset = name };
+                    if (string.IsNullOrWhiteSpace(name))
+                    {
+                        code = 400; reason = "Bad Request"; res = new { ok = false, error = "Missing preset name" };
+                    }
+                    else if (OnLoadPreset?.Invoke(name) == true)
+                    {
+                        res = new { ok = true, preset = name };
+                    }
+                    else
+                    {
+                        code = 404; reason = "Not Found"; res = new { ok = false, error = $"Preset not found: {name}" };
+                    }
                 }
                 else if (path == "/api/sync") OnSyncAll?.Invoke();
                 else { code = 404; reason = "Not Found"; res = new { ok = false, error = "Unknown endpoint" }; }
 
                 var body = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(res));
                 var hdr = Encoding.ASCII.GetBytes($"HTTP/1.1 {code} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
-                await stream.WriteAsync(hdr);
-                await stream.WriteAsync(body);
+                await stream.WriteAsync(hdr, ct);
+                await stream.WriteAsync(body, ct);
             }
             catch { }
         }
@@ -263,7 +351,7 @@ public sealed class MacHttpControlServer : IDisposable
     public void Dispose() => Stop();
 }
 
-public sealed class MacSystemMonitorService
+public sealed class MacSystemMonitorService : IDisposable
 {
     private readonly Process _proc = Process.GetCurrentProcess();
     private TimeSpan _lastCpu;
@@ -297,10 +385,17 @@ public sealed class MacSystemMonitorService
         try
         {
             foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
-                if (ni.OperationalStatus == OperationalStatus.Up && ni.NetworkInterfaceType != NetworkInterfaceType.Loopback)
-                    t += ni.GetIPv4Statistics().BytesReceived;
+                if (ni.OperationalStatus == OperationalStatus.Up &&
+                    ni.NetworkInterfaceType != NetworkInterfaceType.Loopback &&
+                    ni.NetworkInterfaceType != NetworkInterfaceType.Tunnel)
+                    t += ni.GetIPStatistics().BytesReceived;
         }
         catch { }
         return t;
+    }
+
+    public void Dispose()
+    {
+        try { _proc.Dispose(); } catch { }
     }
 }

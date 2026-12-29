@@ -14,6 +14,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
 {
     private static readonly string[] SupportedVideoExts = { ".mp4", ".mov", ".mkv", ".ts", ".m2ts", ".avi", ".webm", ".wmv", ".flv" };
     private static readonly double[] SpeedSteps = { 0.5, 1.0, 1.5, 2.0 };
+    private static readonly Dictionary<string, SolidColorBrush> FrozenBrushCache = new(StringComparer.OrdinalIgnoreCase);
 
     private SlotConfig _config = new();
     private AppSettings _settings = new();
@@ -21,6 +22,8 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
     private OmtVideoEngine? _omtEngine;
     private NdiVideoEngine? _ndiEngine;
     private bool _webInitialized;
+    private bool _webEventsAttached;
+    private int _loadGeneration;
     private bool _isAudioActive;
     private bool _isMaximized;
     private bool _isHighMultiChannel;
@@ -28,8 +31,13 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
     private bool _isDraggingSeek;
     private bool _suppressLocalCombo;
     private string? _lastLocalDropdownKey;
+    private string? _urlOnFocus;
+    private string _lastStatusKey = string.Empty;
+    private string _lastBadgeHex = string.Empty;
     private bool _isHeaderDragArmed;
     private Point _dragStartPoint;
+    private int _hwndBlackCheckInFlight;
+    private readonly string _ownerWindowId;
 
     private double? _abLoopA;
     private double? _abLoopB;
@@ -78,10 +86,14 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
     public event Action<int, string>? LocalFileDropped;
     public event Action<int, string, int>? WebShortcutReceived;
     public event Action<int>? SlotTargeted;
+    public event Action<int, bool>? SleepStateChanged;
+    public event Action<int>? SlotCleared;
+    public event Action<int, string>? SnapshotCaptured;
     public event Action? ConfigChanged;
 
-    public MultiviewSlotControl()
+    public MultiviewSlotControl(string ownerWindowId = "")
     {
+        _ownerWindowId = ownerWindowId;
         InitializeComponent();
         MouseEnter += (_, _) => { if (!_settings.HoverLock) SlotTargeted?.Invoke(SlotIndex); };
         PreviewMouseDown += (_, _) => { if (!_settings.HoverLock) SlotTargeted?.Invoke(SlotIndex); };
@@ -90,12 +102,29 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         _pollTimer.Start();
     }
 
+    private static SolidColorBrush GetFrozenBrush(string hex)
+    {
+        if (FrozenBrushCache.TryGetValue(hex, out var b)) return b;
+        try
+        {
+            var created = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+            created.Freeze();
+            FrozenBrushCache[hex] = created;
+            return created;
+        }
+        catch
+        {
+            return Brushes.SlateGray;
+        }
+    }
+
     public void Bind(int slotIndex, SlotConfig config, AppSettings settings, bool isAudioActive, bool isMaximized, bool isHighMultiChannel = false)
     {
         CloseAllActiveEvents();
         _reconnectAttempts = 0;
         _reconnectExhausted = false;
         _wasConnected = false;
+        _isSleeping = false;
         _lastLocalDropdownKey = null;
 
         SlotIndex = slotIndex;
@@ -182,11 +211,12 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         UrlBox.ToolTip = string.IsNullOrWhiteSpace(_config.Url) ? "클릭하여 주소 입력" : Services.SecretProtector.SanitizeUrlForLogs(_config.Url);
 
         PlatformText.Text = _config.PlatformLabel;
-        try
+        var badgeHex = _config.GetBadgeHex();
+        if (_lastBadgeHex != badgeHex)
         {
-            PlatformBadge.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(_config.GetBadgeHex()));
+            _lastBadgeHex = badgeHex;
+            PlatformBadge.Background = GetFrozenBrush(badgeHex);
         }
-        catch { }
 
         HeaderBar.Visibility = _settings.CleanView ? Visibility.Collapsed : Visibility.Visible;
         CleanLabelText.Visibility = _settings.CleanView ? Visibility.Visible : Visibility.Collapsed;
@@ -238,55 +268,68 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         string folder = _config.LocalWatchFolder;
         if (string.IsNullOrWhiteSpace(folder) && !string.IsNullOrWhiteSpace(_config.Url))
             folder = Path.GetDirectoryName(_config.Url) ?? "";
-        string cacheKey = $"{folder}|{_config.Url}";
+        string currentUrl = _config.Url;
+        string cacheKey = $"{folder}|{currentUrl}";
         if (string.Equals(_lastLocalDropdownKey, cacheKey, StringComparison.OrdinalIgnoreCase) && LocalFileCombo.Items.Count > 0)
             return;
         _lastLocalDropdownKey = cacheKey;
 
-        _suppressLocalCombo = true;
-        try
+        // Enumerate local folder asynchronously so network shares / large folders never stall UI
+        _ = Task.Run(() =>
         {
-            LocalFileCombo.Items.Clear();
-
             var files = new List<string>();
-            if (!string.IsNullOrWhiteSpace(folder) && Directory.Exists(folder))
+            try
             {
-                files.AddRange(Directory.EnumerateFiles(folder)
-                    .Where(f => SupportedVideoExts.Contains(Path.GetExtension(f).ToLowerInvariant()))
-                    .OrderBy(Path.GetFileName));
-            }
-            if (!string.IsNullOrWhiteSpace(_config.Url) && File.Exists(_config.Url) && !files.Contains(_config.Url, StringComparer.OrdinalIgnoreCase))
-            {
-                files.Insert(0, _config.Url);
-            }
-
-            foreach (var f in files)
-            {
-                LocalFileCombo.Items.Add(new ComboBoxItem
+                if (!string.IsNullOrWhiteSpace(folder) && Directory.Exists(folder))
                 {
-                    Content = Path.GetFileName(f),
-                    Tag = f,
-                    ToolTip = f
-                });
+                    files.AddRange(Directory.EnumerateFiles(folder)
+                        .Where(f => SupportedVideoExts.Contains(Path.GetExtension(f).ToLowerInvariant()))
+                        .OrderBy(Path.GetFileName));
+                }
+                if (!string.IsNullOrWhiteSpace(currentUrl) && File.Exists(currentUrl) && !files.Contains(currentUrl, StringComparer.OrdinalIgnoreCase))
+                {
+                    files.Insert(0, currentUrl);
+                }
             }
+            catch { }
 
-            var selected = LocalFileCombo.Items.Cast<ComboBoxItem>()
-                .FirstOrDefault(i => string.Equals(i.Tag as string, _config.Url, StringComparison.OrdinalIgnoreCase));
-            if (selected != null) LocalFileCombo.SelectedItem = selected;
-            else if (LocalFileCombo.Items.Count == 0)
+            Dispatcher.BeginInvoke(() =>
             {
-                LocalFileCombo.Items.Add(new ComboBoxItem { Content = "(폴더에 영상 없음 — 📁 클릭 또는 파일 드롭)", Tag = "" });
-                LocalFileCombo.SelectedIndex = 0;
-            }
-        }
-        finally
-        {
-            _suppressLocalCombo = false;
-        }
+                if (_disposed || !string.Equals(_lastLocalDropdownKey, cacheKey, StringComparison.OrdinalIgnoreCase))
+                    return;
+                _suppressLocalCombo = true;
+                try
+                {
+                    LocalFileCombo.Items.Clear();
+                    foreach (var f in files)
+                    {
+                        LocalFileCombo.Items.Add(new ComboBoxItem
+                        {
+                            Content = Path.GetFileName(f),
+                            Tag = f,
+                            ToolTip = f
+                        });
+                    }
+                    var selected = LocalFileCombo.Items.Cast<ComboBoxItem>()
+                        .FirstOrDefault(i => string.Equals(i.Tag as string, _config.Url, StringComparison.OrdinalIgnoreCase));
+                    if (selected != null) LocalFileCombo.SelectedItem = selected;
+                    else if (LocalFileCombo.Items.Count == 0)
+                    {
+                        LocalFileCombo.Items.Add(new ComboBoxItem { Content = Services.L10n.T("(폴더에 영상 없음 — 📁 클릭 또는 파일 드롭)", "(No videos — click 📁 or drop file)"), Tag = "" });
+                        LocalFileCombo.SelectedIndex = 0;
+                    }
+                }
+                finally
+                {
+                    _suppressLocalCombo = false;
+                }
+            });
+        });
     }
 
     private async void LoadActiveSource()
     {
+        int gen = Interlocked.Increment(ref _loadGeneration);
         // Stop inactive engines first
         if (_config.Kind != SourceKind.Omt)
         {
@@ -376,7 +419,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
             case SourceKind.Web:
                 WebPlayer.Visibility = Visibility.Visible;
                 SetStatusPill("LIVE", "#DC2626", "WebView2 loading...");
-                await LoadWebAsync(_config.Url);
+                await LoadWebAsync(_config.Url, gen);
                 break;
 
             case SourceKind.Omt:
@@ -420,102 +463,121 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         }
     }
 
-    private async Task LoadWebAsync(string rawUrl)
+    private async Task LoadWebAsync(string rawUrl, int gen)
     {
         try
         {
             if (!_webInitialized)
             {
-                await WebView2SharedEnvironment.EnsureInitializedAsync(WebPlayer, _settings.PreferEmbeddedWebView2, _settings.UseInPrivateWebMode);
-                WebPlayer.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
-                WebView2SharedEnvironment.ApplySecuritySettings(WebPlayer.CoreWebView2);
+                bool useInPrivate = _settings.UseInPrivateWebMode || !_config.UseSharedWebSession;
+                await WebView2SharedEnvironment.EnsureInitializedAsync(WebPlayer, _settings.PreferEmbeddedWebView2, useInPrivate);
+                if (_disposed || WebPlayer.CoreWebView2 == null) return;
 
-                // Block web player shortcuts (e.g., YouTube 1~9 jump) and forward to MultiView Studio
-                await WebView2SharedEnvironment.InstallShortcutInterceptorAsync(WebPlayer.CoreWebView2);
-                WebPlayer.CoreWebView2.WebMessageReceived += (_, args) =>
+                if (!_webEventsAttached)
                 {
-                    try
+                    _webEventsAttached = true;
+                    WebPlayer.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
+                    WebView2SharedEnvironment.ApplySecuritySettings(WebPlayer.CoreWebView2);
+
+                    // Block web player shortcuts (e.g., YouTube 1~9 jump) and forward to MultiView Studio
+                    await WebView2SharedEnvironment.InstallShortcutInterceptorAsync(WebPlayer.CoreWebView2);
+                    if (_disposed || WebPlayer.CoreWebView2 == null) return;
+
+                    WebPlayer.CoreWebView2.WebMessageReceived += (_, args) =>
                     {
-                        var raw = args.TryGetWebMessageAsString();
-                        if (string.IsNullOrWhiteSpace(raw)) return;
-                        using var doc = System.Text.Json.JsonDocument.Parse(raw);
-                        var root = doc.RootElement;
-                        if (root.TryGetProperty("type", out var t))
+                        try
                         {
-                            var msgType = t.GetString();
-                            if (msgType == "mv_slot_focus")
+                            var raw = args.TryGetWebMessageAsString();
+                            if (string.IsNullOrWhiteSpace(raw)) return;
+                            using var doc = System.Text.Json.JsonDocument.Parse(raw);
+                            var root = doc.RootElement;
+                            if (root.TryGetProperty("type", out var t))
                             {
-                                Dispatcher.Invoke(() => { if (!_settings.HoverLock) SlotTargeted?.Invoke(SlotIndex); });
-                            }
-                            else if (msgType == "mv_shortcut")
-                            {
-                                var action = root.TryGetProperty("action", out var a) ? a.GetString() ?? "" : "";
-                                int index = root.TryGetProperty("index", out var idxEl) ? idxEl.GetInt32() : -1;
-                                Dispatcher.Invoke(() => WebShortcutReceived?.Invoke(SlotIndex, action, index));
+                                var msgType = t.GetString();
+                                if (msgType == "mv_slot_focus")
+                                {
+                                    Dispatcher.Invoke(() => { if (!_settings.HoverLock) SlotTargeted?.Invoke(SlotIndex); });
+                                }
+                                else if (msgType == "mv_shortcut")
+                                {
+                                    var action = root.TryGetProperty("action", out var a) ? a.GetString() ?? "" : "";
+                                    int index = root.TryGetProperty("index", out var idxEl) ? idxEl.GetInt32() : -1;
+                                    Dispatcher.Invoke(() => WebShortcutReceived?.Invoke(SlotIndex, action, index));
+                                }
                             }
                         }
-                    }
-                    catch { }
-                };
+                        catch { }
+                    };
 
-                // Prevent separate popup windows (e.g., SOOP stream links) and open inside this slot instead
-                WebPlayer.CoreWebView2.NewWindowRequested += (_, args) =>
-                {
-                    args.Handled = true;
-                    if (!string.IsNullOrWhiteSpace(args.Uri))
+                    // Prevent separate popup windows (e.g., SOOP stream links) and open validated http/https URLs inside this slot
+                    WebPlayer.CoreWebView2.NewWindowRequested += (_, args) =>
                     {
-                        WebPlayer.CoreWebView2.Navigate(args.Uri);
-                    }
-                };
-
-                // Keep slot URL display and config synced when navigating inside the slot (mask sensitive query tokens)
-                WebPlayer.CoreWebView2.SourceChanged += (_, _) =>
-                {
-                    var currentUri = WebPlayer.Source?.ToString();
-                    if (!string.IsNullOrWhiteSpace(currentUri) &&
-                        !currentUri.Equals("about:blank", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var safeUri = Services.SecretProtector.SanitizeUrlForLogs(currentUri);
-                        Dispatcher.Invoke(() =>
+                        args.Handled = true;
+                        if (Uri.TryCreate(args.Uri, UriKind.Absolute, out var u) &&
+                            (u.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) ||
+                             u.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)))
                         {
-                            _config.Url = currentUri;
-                            if (!UrlBox.IsKeyboardFocusWithin)
-                                UrlBox.Text = safeUri;
-                            UrlBox.ToolTip = safeUri;
-                        });
-                    }
-                };
-
-                // Lightweight WebView2 network RX byte counter for accurate APP Mbps monitoring
-                WebPlayer.CoreWebView2.WebResourceResponseReceived += (_, args) =>
-                {
-                    try
-                    {
-                        if (args.Response?.Headers != null &&
-                            args.Response.Headers.Contains("Content-Length") &&
-                            long.TryParse(args.Response.Headers.GetHeader("Content-Length"), out long cl) && cl > 0)
-                        {
-                            Interlocked.Add(ref _webRxBytesWindow, cl);
+                            WebPlayer.CoreWebView2.Navigate(u.AbsoluteUri);
                         }
-                    }
-                    catch { }
-                };
+                    };
 
-                WebPlayer.CoreWebView2.NavigationCompleted += async (_, _) =>
-                {
-                    await WebView2SharedEnvironment.ApplyCropAndGainAsync(WebPlayer, _config.WebCropEnabled, _config.VolumeGain);
-                    await WebView2SharedEnvironment.ApplyHoverLockAsync(WebPlayer, _settings.HoverLock);
-                    if (_config.WebCropEnabled)
+                    // Keep slot URL display and config synced when navigating inside the slot (mask sensitive query tokens)
+                    WebPlayer.CoreWebView2.SourceChanged += (_, _) =>
                     {
-                        await Task.Delay(1500);
+                        var currentUri = WebPlayer.Source?.ToString();
+                        if (!string.IsNullOrWhiteSpace(currentUri) &&
+                            !currentUri.Equals("about:blank", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var safeUri = Services.SecretProtector.SanitizeUrlForLogs(currentUri);
+                            Dispatcher.Invoke(() =>
+                            {
+                                _config.Url = currentUri;
+                                if (!UrlBox.IsKeyboardFocusWithin)
+                                    UrlBox.Text = safeUri;
+                                UrlBox.ToolTip = safeUri;
+                            });
+                        }
+                    };
+
+                    // Lightweight WebView2 network RX byte counter for accurate APP Mbps monitoring
+                    WebPlayer.CoreWebView2.WebResourceResponseReceived += (_, args) =>
+                    {
+                        try
+                        {
+                            if (args.Response?.Headers != null &&
+                                args.Response.Headers.Contains("Content-Length") &&
+                                long.TryParse(args.Response.Headers.GetHeader("Content-Length"), out long cl) && cl > 0)
+                            {
+                                Interlocked.Add(ref _webRxBytesWindow, cl);
+                            }
+                        }
+                        catch { }
+                    };
+
+                    WebPlayer.CoreWebView2.NavigationCompleted += async (_, _) =>
+                    {
+                        if (_disposed || _isSleeping || _config.Kind != SourceKind.Web) return;
+                        int navGen = Volatile.Read(ref _loadGeneration);
                         await WebView2SharedEnvironment.ApplyCropAndGainAsync(WebPlayer, _config.WebCropEnabled, _config.VolumeGain);
                         await WebView2SharedEnvironment.ApplyHoverLockAsync(WebPlayer, _settings.HoverLock);
-                    }
-                };
+                        if (_config.WebCropEnabled)
+                        {
+                            await Task.Delay(1500);
+                            if (_disposed || _isSleeping || _config.Kind != SourceKind.Web || Volatile.Read(ref _loadGeneration) != navGen)
+                                return;
+                            await WebView2SharedEnvironment.ApplyCropAndGainAsync(WebPlayer, _config.WebCropEnabled, _config.VolumeGain);
+                            await WebView2SharedEnvironment.ApplyHoverLockAsync(WebPlayer, _settings.HoverLock);
+                        }
+                    };
+                }
                 _webInitialized = true;
             }
 
+            // Abort stale async completion if slot was re-bound, put to sleep, or switched to another source kind
+            if (_disposed || _isSleeping || _config.Kind != SourceKind.Web || Volatile.Read(ref _loadGeneration) != gen)
+                return;
             if (WebPlayer.CoreWebView2 == null) return;
+
             WebPlayer.CoreWebView2.IsMuted = !_isAudioActive;
 
             string url = rawUrl.Trim();
@@ -528,7 +590,8 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         }
         catch (Exception ex)
         {
-            SetStatusPill("ERR", "#DC2626", $"WebView2 오류: {ex.Message}");
+            if (!_disposed && Volatile.Read(ref _loadGeneration) == gen)
+                SetStatusPill("ERR", "#DC2626", $"WebView2 오류: {ex.Message}");
         }
     }
 
@@ -570,8 +633,11 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
 
     private void SetStatusPill(string label, string hex, string stats)
     {
+        string key = $"{label}|{hex}|{stats}";
+        if (_lastStatusKey == key) return;
+        _lastStatusKey = key;
         StatusPillText.Text = label;
-        try { StatusPill.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)); } catch { }
+        StatusPill.Background = GetFrozenBrush(hex);
         StatsText.Text = stats;
     }
 
@@ -725,13 +791,16 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
             else
             {
                 bool srtErr = _config.Kind == SourceKind.Srt && !string.IsNullOrWhiteSpace(_mpvHost.SrtLastError) && !_mpvHost.IsSrtBridgeConnected;
+                bool srtListening = _config.Kind == SourceKind.Srt && _mpvHost.IsSrtBridgeListening && !_mpvHost.IsSrtBridgeConnected;
                 double sinceLoadSec = (DateTime.UtcNow - _lastSourceLoadUtc).TotalSeconds;
-                bool inStartupGrace = idle && !srtErr && sinceLoadSec < 6.0;
+                bool inStartupGrace = idle && !srtErr && (sinceLoadSec < 6.0 || srtListening);
                 if (inStartupGrace)
                 {
-                    string waitLabel = _config.Kind == SourceKind.Srt && _mpvHost.IsSrtBridgeConnected
-                        ? Services.L10n.T("SRT 수신 중 — 첫 키프레임 대기...", "SRT connected — waiting for keyframe...")
-                        : Services.L10n.T("스트림 연결 중...", "Connecting stream...");
+                    string waitLabel = srtListening
+                        ? Services.L10n.T("SRT Listener 연결 대기 중...", "SRT Listener waiting for caller...")
+                        : (_config.Kind == SourceKind.Srt && _mpvHost.IsSrtBridgeConnected
+                            ? Services.L10n.T("SRT 수신 중 — 첫 키프레임 대기...", "SRT connected — waiting for keyframe...")
+                            : Services.L10n.T("스트림 연결 중...", "Connecting stream..."));
                     SetStatusPill(_config.PlatformLabel, "#0EA5E9", waitLabel);
                     SetVuBars(0, 0);
                 }
@@ -797,8 +866,9 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
             }
             else
             {
-                // Muted web slots must NOT trigger false silence alerts
-                isSilentNow = _isAudioActive && _settings.SilenceAlertThresholdDb < 0;
+                // Muted web slots or pages still within startup grace must NOT trigger false silence alerts
+                bool pastWebGrace = (DateTime.UtcNow - _lastSourceLoadUtc).TotalSeconds >= 6.0;
+                isSilentNow = pastWebGrace && _isAudioActive && _settings.SilenceAlertThresholdDb < 0;
                 SetVuBars(2, 2);
             }
             SetStatusPill("● LIVE", "#DC2626", $"{_config.PlatformLabel} | WebView2" + (_config.WebCropEnabled ? " | Crop ON" : ""));
@@ -833,6 +903,12 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
                 {
                     _blackLogged = true;
                     Services.BlackEventLogger.LogBlackStart(SlotIndex + 1, _config.Name, _config.Url);
+                    if (_settings.AutoSnapshotOnBlack)
+                    {
+                        var snapPath = Services.SnapshotService.CaptureElementToPng(this, $"CH{SlotIndex + 1}_{_config.Name}_BLACK");
+                        if (!string.IsNullOrEmpty(snapPath))
+                            SnapshotCaptured?.Invoke(SlotIndex, snapPath);
+                    }
                 }
             }
         }
@@ -882,7 +958,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
     private bool SampleHwndBlackThrottled(IntPtr hwnd)
     {
         if (!IsBlackDetectionActiveForSlot() || hwnd == IntPtr.Zero) return false;
-        // Stagger per slot (SlotIndex * 110ms) so 9 slots never invoke PrintWindow on the same UI tick
+        // Stagger per slot (SlotIndex * 110ms) and run PrintWindow off UI thread so UI never stutters
         var now = DateTime.UtcNow;
         if (_lastHwndBlackCheckUtc == DateTime.MinValue)
         {
@@ -892,7 +968,15 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         if ((now - _lastHwndBlackCheckUtc).TotalMilliseconds < 950)
             return _lastHwndBlackResult;
         _lastHwndBlackCheckUtc = now;
-        _lastHwndBlackResult = Services.BlackEventLogger.IsHwndAllBlack(hwnd);
+
+        if (Interlocked.CompareExchange(ref _hwndBlackCheckInFlight, 1, 0) == 0)
+        {
+            _ = Task.Run(() =>
+            {
+                try { _lastHwndBlackResult = Services.BlackEventLogger.IsHwndAllBlack(hwnd); }
+                finally { Interlocked.Exchange(ref _hwndBlackCheckInFlight, 0); }
+            });
+        }
         return _lastHwndBlackResult;
     }
 
@@ -1013,13 +1097,28 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
     private void SleepBtn_Click(object sender, RoutedEventArgs e)
     {
         _isSleeping = !_isSleeping;
+        if (_isSleeping) _isAudioActive = false;
         UpdateHeaderAndChrome();
         LoadActiveSource();
+        SleepStateChanged?.Invoke(SlotIndex, _isSleeping);
     }
 
     private void SyncBtn_Click(object sender, RoutedEventArgs e) => SyncToLiveOrReload();
     private void ConfigBtn_Click(object sender, RoutedEventArgs e) => SourceConfigRequested?.Invoke(SlotIndex);
     private void MaxBtn_Click(object sender, RoutedEventArgs e) => MaximizeToggleRequested?.Invoke(SlotIndex);
+
+    private void HeaderContextMenu_Opened(object sender, RoutedEventArgs e)
+    {
+        CtxSoloItem.Header = Services.L10n.T("🔊 오디오 솔로", "🔊 Audio Solo");
+        CtxMultiItem.Header = Services.L10n.T("🎧 동시 청취 토글", "🎧 Toggle Multi-Listen");
+        CtxSyncItem.Header = Services.L10n.T("↻ 동기화 / 새로고침", "↻ Sync / Reload");
+        CtxSleepItem.Header = Services.L10n.T("⏸ 절전 / 재개", "⏸ Sleep / Resume");
+        CtxMaxItem.Header = Services.L10n.T("⛶ 확대 / 복귀", "⛶ Maximize / Restore");
+        CtxSnapshotItem.Header = Services.L10n.T("📷 슬롯 스냅샷 저장", "📷 Save Slot Snapshot");
+        CtxConfigItem.Header = Services.L10n.T("⚙ 소스 설정...", "⚙ Source Settings...");
+        CtxCopyUrlItem.Header = Services.L10n.T("📋 주소 복사", "📋 Copy URL");
+        CtxClearSlotItem.Header = Services.L10n.T("🗑 슬롯 비우기", "🗑 Clear Slot");
+    }
 
     // Header Right-Click Context Menu Handlers
     private void CtxSolo_Click(object sender, RoutedEventArgs e) => AudioToggleRequested?.Invoke(SlotIndex, false);
@@ -1027,11 +1126,17 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
     private void CtxSync_Click(object sender, RoutedEventArgs e) => SyncToLiveOrReload();
     private void CtxSleep_Click(object sender, RoutedEventArgs e) => SleepBtn_Click(sender, e);
     private void CtxMax_Click(object sender, RoutedEventArgs e) => MaximizeToggleRequested?.Invoke(SlotIndex);
+    private void CtxSnapshot_Click(object sender, RoutedEventArgs e)
+    {
+        var path = Services.SnapshotService.CaptureElementToPng(this, $"CH{SlotIndex + 1}_{_config.Name}");
+        if (!string.IsNullOrEmpty(path))
+            SnapshotCaptured?.Invoke(SlotIndex, path);
+    }
     private void CtxConfig_Click(object sender, RoutedEventArgs e) => SourceConfigRequested?.Invoke(SlotIndex);
     private void CtxCopyUrl_Click(object sender, RoutedEventArgs e)
     {
         if (!string.IsNullOrWhiteSpace(_config.Url))
-            try { Clipboard.SetText(_config.Url); } catch { }
+            try { Clipboard.SetText(Services.SecretProtector.SanitizeUrlForLogs(_config.Url)); } catch { }
     }
     private void CtxClearSlot_Click(object sender, RoutedEventArgs e)
     {
@@ -1040,8 +1145,10 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         _config.Url = "";
         _config.Name = $"CH {SlotIndex + 1}";
         _isSleeping = false;
+        _isAudioActive = false;
         UpdateHeaderAndChrome();
         LoadActiveSource();
+        SlotCleared?.Invoke(SlotIndex);
         ConfigChanged?.Invoke();
     }
     private void Placeholder_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
@@ -1097,6 +1204,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         _isHeaderDragArmed = false;
         UrlBox.SetResourceReference(BackgroundProperty, "InputBgBrush");
         if (UrlBox.Text == "(소스 미지정)") UrlBox.Text = "";
+        _urlOnFocus = UrlBox.Text;
         Dispatcher.BeginInvoke(() => UrlBox.SelectAll());
     }
 
@@ -1104,18 +1212,27 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
     {
         UrlBox.Background = Brushes.Transparent;
         var val = UrlBox.Text.Trim();
-        if (string.IsNullOrEmpty(val))
+        var origFocus = (_urlOnFocus ?? string.Empty).Trim();
+        _urlOnFocus = null;
+
+        // If user clicked in and left without actually editing (especially when URL contains masked '***'), never corrupt _config.Url
+        if (string.IsNullOrEmpty(val) || string.Equals(val, origFocus, StringComparison.Ordinal))
         {
-            UrlBox.Text = string.IsNullOrWhiteSpace(_config.Url) ? "(소스 미지정)" : _config.Url;
+            UrlBox.Text = string.IsNullOrWhiteSpace(_config.Url) ? "(소스 미지정)" : Services.SecretProtector.SanitizeUrlForLogs(_config.Url);
             return;
         }
         if (!string.Equals(val, _config.Url, StringComparison.Ordinal))
         {
             _config.Url = val;
             if (val.StartsWith("srt://", StringComparison.OrdinalIgnoreCase)) { _config.Kind = SourceKind.Srt; _config.PlatformLabel = "SRT"; }
-            else if (val.StartsWith("rtmp://", StringComparison.OrdinalIgnoreCase)) { _config.Kind = SourceKind.Rtmp; _config.PlatformLabel = "RTMP"; }
+            else if (val.StartsWith("rtmp://", StringComparison.OrdinalIgnoreCase) || val.StartsWith("rtmps://", StringComparison.OrdinalIgnoreCase)) { _config.Kind = SourceKind.Rtmp; _config.PlatformLabel = "RTMP"; }
             else if (val.StartsWith("omt://", StringComparison.OrdinalIgnoreCase)) { _config.Kind = SourceKind.Omt; _config.PlatformLabel = "OMT"; }
             else if (val.StartsWith("ndi://", StringComparison.OrdinalIgnoreCase)) { _config.Kind = SourceKind.Ndi; _config.PlatformLabel = "NDI"; _config.Url = val["ndi://".Length..]; }
+            else if (val.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) && (val.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || val.StartsWith("https://", StringComparison.OrdinalIgnoreCase)))
+            {
+                _config.Kind = SourceKind.Hls;
+                _config.PlatformLabel = "HLS";
+            }
             else if (File.Exists(val)) { _config.Kind = SourceKind.Local; _config.PlatformLabel = "LOCAL"; _config.LocalWatchFolder = Path.GetDirectoryName(val) ?? _config.LocalWatchFolder; }
             else if (val.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || val.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || _config.Kind == SourceKind.Empty)
             {
@@ -1150,7 +1267,9 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         }
         else if (e.Key == Key.Escape)
         {
-            UrlBox.Text = string.IsNullOrWhiteSpace(_config.Url) ? "(소스 미지정)" : _config.Url;
+            var safe = string.IsNullOrWhiteSpace(_config.Url) ? "(소스 미지정)" : Services.SecretProtector.SanitizeUrlForLogs(_config.Url);
+            _urlOnFocus = safe;
+            UrlBox.Text = safe;
             Keyboard.ClearFocus();
             e.Handled = true;
         }
@@ -1206,7 +1325,10 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
             {
                 if (Mouse.LeftButton == MouseButtonState.Pressed && !IsEditingName)
                 {
-                    try { DragDrop.DoDragDrop(this, new DataObject("MV_SLOT_INDEX", SlotIndex), DragDropEffects.Move); } catch { }
+                    var payload = new DataObject();
+                    payload.SetData("MV_SLOT_INDEX", SlotIndex);
+                    payload.SetData("MV_WINDOW_ID", _ownerWindowId);
+                    try { DragDrop.DoDragDrop(this, payload, DragDropEffects.Move); } catch { }
                 }
             });
         }
@@ -1214,7 +1336,13 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
 
     private void Slot_DragOver(object sender, DragEventArgs e)
     {
-        if (e.Data.GetDataPresent("MV_SLOT_INDEX") || e.Data.GetDataPresent(DataFormats.FileDrop))
+        if (e.Data.GetDataPresent("MV_SLOT_INDEX"))
+        {
+            var srcWin = e.Data.GetData("MV_WINDOW_ID") as string ?? "";
+            e.Effects = string.Equals(srcWin, _ownerWindowId, StringComparison.Ordinal) ? DragDropEffects.Move : DragDropEffects.None;
+            e.Handled = true;
+        }
+        else if (e.Data.GetDataPresent(DataFormats.FileDrop))
         {
             e.Effects = DragDropEffects.Move;
             e.Handled = true;
@@ -1225,6 +1353,8 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
     {
         if (e.Data.GetDataPresent("MV_SLOT_INDEX"))
         {
+            var srcWin = e.Data.GetData("MV_WINDOW_ID") as string ?? "";
+            if (!string.Equals(srcWin, _ownerWindowId, StringComparison.Ordinal)) return;
             int fromIndex = (int)e.Data.GetData("MV_SLOT_INDEX");
             if (fromIndex != SlotIndex)
                 SlotSwapRequested?.Invoke(fromIndex, SlotIndex);
@@ -1252,6 +1382,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
             _config.LocalWatchFolder = Path.GetDirectoryName(path) ?? _config.LocalWatchFolder;
             UrlBox.Text = path;
             LoadActiveSource();
+            ConfigChanged?.Invoke();
         }
     }
 
@@ -1339,6 +1470,7 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         UrlBox.Text = next;
         UpdateHeaderAndChrome();
         LoadActiveSource();
+        ConfigChanged?.Invoke();
     }
 
     private void LocalSpeedBtn_Click(object sender, RoutedEventArgs e)
@@ -1350,13 +1482,24 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         ConfigChanged?.Invoke();
     }
 
+    private void LocalSeekSlider_ThumbDragStart(object sender, System.Windows.Controls.Primitives.DragStartedEventArgs e) => _isDraggingSeek = true;
+
+    private void LocalSeekSlider_ThumbDragEnd(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
+    {
+        _isDraggingSeek = false;
+        _mpvHost?.SeekAbsolute(LocalSeekSlider.Value);
+    }
+
     private void LocalSeekSlider_DragStart(object sender, MouseButtonEventArgs e) => _isDraggingSeek = true;
 
     private void LocalSeekSlider_DragEnd(object sender, MouseButtonEventArgs e)
     {
         _isDraggingSeek = false;
-        _mpvHost?.SeekAbsolute(LocalSeekSlider.Value);
+        // Defer one layout tick so track-clicks resolve the updated Slider.Value before seeking
+        Dispatcher.BeginInvoke(() => _mpvHost?.SeekAbsolute(LocalSeekSlider.Value));
     }
+
+    private void LocalSeekSlider_LostCapture(object sender, MouseEventArgs e) => _isDraggingSeek = false;
 
     public void Dispose()
     {
@@ -1367,6 +1510,12 @@ public partial class MultiviewSlotControl : UserControl, IDisposable
         _omtEngine?.Dispose();
         _ndiEngine?.Dispose();
         _mpvHost?.Dispose();
-        try { WebPlayer.Dispose(); } catch { }
+        try
+        {
+            if (_webInitialized)
+                WebView2SharedEnvironment.UnregisterCore(WebPlayer.CoreWebView2);
+            WebPlayer.Dispose();
+        }
+        catch { }
     }
 }

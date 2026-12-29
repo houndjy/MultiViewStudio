@@ -9,6 +9,7 @@ public sealed class MpvHostControl : HwndHost
     private const int WS_CHILD = 0x40000000;
     private const int WS_VISIBLE = 0x10000000;
     private const int WS_CLIPCHILDREN = 0x02000000;
+    private const int SS_NOTIFY = 0x00000100;
     private const int WM_MOUSEMOVE = 0x0200;
     private const int WM_LBUTTONDOWN = 0x0201;
     private const int WM_LBUTTONDBLCLK = 0x0203;
@@ -24,11 +25,16 @@ public sealed class MpvHostControl : HwndHost
 
     private IntPtr _hwnd;
     private IntPtr _mpv;
+    private CancellationTokenSource? _eventCts;
+    private Task? _eventDrainTask;
     private readonly SrtStatsBridge _srtBridge = new();
     private bool _disposed;
     private string? _pendingUrl;
     private SlotConfig? _pendingConfig;
     private AppSettings? _settings;
+    private string? _appliedHwDec;
+    private string? _appliedAudioDevice;
+    private bool? _appliedLoudnessNorm;
     private bool _isMuted = true;
     private int _gain = 100;
 
@@ -39,6 +45,7 @@ public sealed class MpvHostControl : HwndHost
     public IntPtr VideoHwnd => _hwnd;
     public string SrtLastError => _srtBridge.LastError;
     public bool IsSrtBridgeConnected => _srtBridge.IsConnected;
+    public bool IsSrtBridgeListening => _srtBridge.IsListening;
     public double CurrentNetworkMbps { get; private set; }
     public double CurrentLocalReadMbps { get; private set; }
 
@@ -46,7 +53,7 @@ public sealed class MpvHostControl : HwndHost
     {
         _hwnd = CreateWindowEx(
             0, "static", "",
-            WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
+            WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | SS_NOTIFY,
             0, 0, 100, 100,
             hwndParent.Handle, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
 
@@ -109,6 +116,25 @@ public sealed class MpvHostControl : HwndHost
                 return;
             }
 
+            // Start lightweight event-queue drain thread so libmpv never hits MPV_EVENT_QUEUE_OVERFLOW
+            _eventCts = new CancellationTokenSource();
+            var ct = _eventCts.Token;
+            var mpvHandle = _mpv;
+            _eventDrainTask = Task.Run(() =>
+            {
+                while (!ct.IsCancellationRequested)
+                {
+                    try
+                    {
+                        var evPtr = LibMpvInterop.mpv_wait_event(mpvHandle, 0.25);
+                        if (evPtr == IntPtr.Zero) continue;
+                        var ev = Marshal.PtrToStructure<LibMpvInterop.MpvEvent>(evPtr);
+                        if (ev.EventId == LibMpvInterop.MpvEventShutdown) break;
+                    }
+                    catch { break; }
+                }
+            }, ct);
+
             if (!string.IsNullOrWhiteSpace(_pendingUrl) && _pendingConfig != null)
             {
                 LoadInternal(_pendingConfig, _settings);
@@ -143,12 +169,23 @@ public sealed class MpvHostControl : HwndHost
         if (_mpv == IntPtr.Zero) return;
         try
         {
-            LibMpvInterop.mpv_set_property_string(_mpv, "hwdec", settings.HardwareDecoder);
-            ApplyAudioDeviceOption(settings.AudioOutputDeviceId);
-            if (settings.EnableLoudnessNormalize)
-                LibMpvInterop.mpv_set_property_string(_mpv, "af", "lavfi=[dynaudnorm=f=150:g=15]");
-            else
-                LibMpvInterop.mpv_set_property_string(_mpv, "af", "");
+            if (!string.Equals(_appliedHwDec, settings.HardwareDecoder, StringComparison.OrdinalIgnoreCase))
+            {
+                LibMpvInterop.mpv_set_property_string(_mpv, "hwdec", settings.HardwareDecoder);
+                _appliedHwDec = settings.HardwareDecoder;
+            }
+            var devKey = settings.AudioOutputDeviceId ?? string.Empty;
+            if (!string.Equals(_appliedAudioDevice, devKey, StringComparison.Ordinal))
+            {
+                ApplyAudioDeviceOption(settings.AudioOutputDeviceId);
+                _appliedAudioDevice = devKey;
+            }
+            if (_appliedLoudnessNorm != settings.EnableLoudnessNormalize)
+            {
+                LibMpvInterop.mpv_set_property_string(_mpv, "af",
+                    settings.EnableLoudnessNormalize ? "lavfi=[dynaudnorm=f=150:g=15]" : "");
+                _appliedLoudnessNorm = settings.EnableLoudnessNormalize;
+            }
         }
         catch { }
     }
@@ -170,6 +207,10 @@ public sealed class MpvHostControl : HwndHost
         try
         {
             _srtBridge.Stop();
+            // Always clear any previous A-B loop when switching media/source
+            LibMpvInterop.mpv_set_property_string(_mpv, "ab-loop-a", "no");
+            LibMpvInterop.mpv_set_property_string(_mpv, "ab-loop-b", "no");
+
             if (config.Kind == SourceKind.Srt)
             {
                 LibMpvInterop.mpv_set_property_string(_mpv, "profile", "low-latency");
@@ -180,6 +221,7 @@ public sealed class MpvHostControl : HwndHost
                 LibMpvInterop.mpv_set_property_string(_mpv, "cache", "no");
                 LibMpvInterop.mpv_set_property_string(_mpv, "demuxer-lavf-format", "mpegts");
                 LibMpvInterop.mpv_set_property_string(_mpv, "demuxer-lavf-o", "fflags=+discardcorrupt,analyzeduration=2000000,probesize=1000000");
+                LibMpvInterop.mpv_set_property_string(_mpv, "stream-lavf-o", "");
                 LibMpvInterop.mpv_set_property_string(_mpv, "loop-file", "no");
                 LibMpvInterop.mpv_set_property_string(_mpv, "speed", "1.0");
             }
@@ -191,15 +233,25 @@ public sealed class MpvHostControl : HwndHost
                 LibMpvInterop.mpv_set_property_string(_mpv, "stream-buffer-size", "128k");
                 LibMpvInterop.mpv_set_property_string(_mpv, "cache", config.Kind == SourceKind.Hls ? "yes" : "no");
                 LibMpvInterop.mpv_set_property_string(_mpv, "demuxer-lavf-format", "");
-                LibMpvInterop.mpv_set_property_string(_mpv, "demuxer-lavf-o", config.Kind == SourceKind.Hls ? "reconnect=1,reconnect_streamed=1,reconnect_delay_max=3" : "fflags=+discardcorrupt");
+                LibMpvInterop.mpv_set_property_string(_mpv, "demuxer-lavf-o", config.Kind == SourceKind.Hls ? "" : "fflags=+discardcorrupt");
+                LibMpvInterop.mpv_set_property_string(_mpv, "stream-lavf-o",
+                    config.Kind == SourceKind.Hls ? "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=3" : "");
                 LibMpvInterop.mpv_set_property_string(_mpv, "loop-file", "no");
                 LibMpvInterop.mpv_set_property_string(_mpv, "speed", "1.0");
             }
             else
             {
+                // Revert low-latency overrides cleanly for local high-bitrate playback
+                LibMpvInterop.mpv_set_property_string(_mpv, "vd-lavc-threads", "0");
+                LibMpvInterop.mpv_set_property_string(_mpv, "audio-buffer", "0.2");
+                LibMpvInterop.mpv_set_property_string(_mpv, "video-latency-hacks", "no");
+                LibMpvInterop.mpv_set_property_string(_mpv, "cache-pause", "yes");
+                LibMpvInterop.mpv_set_property_string(_mpv, "stream-buffer-size", "4m");
+                LibMpvInterop.mpv_set_property_string(_mpv, "demuxer-lavf-analyzeduration", "0");
                 LibMpvInterop.mpv_set_property_string(_mpv, "cache", "yes");
                 LibMpvInterop.mpv_set_property_string(_mpv, "demuxer-lavf-format", "");
                 LibMpvInterop.mpv_set_property_string(_mpv, "demuxer-lavf-o", "");
+                LibMpvInterop.mpv_set_property_string(_mpv, "stream-lavf-o", "");
                 LibMpvInterop.mpv_set_property_string(_mpv, "loop-file", config.LocalLoop ? "inf" : "no");
                 double spd = config.LocalSpeed > 0 ? config.LocalSpeed : 1.0;
                 LibMpvInterop.mpv_set_property(_mpv, "speed", LibMpvInterop.MpvFormatDouble, ref spd);
@@ -238,6 +290,8 @@ public sealed class MpvHostControl : HwndHost
 
     public void Stop()
     {
+        _pendingConfig = null;
+        _pendingUrl = null;
         CurrentNetworkMbps = 0;
         CurrentLocalReadMbps = 0;
         _srtBridge.Stop();
@@ -375,12 +429,21 @@ public sealed class MpvHostControl : HwndHost
 
     private void DestroyMpv()
     {
-        _srtBridge.Dispose();
+        _srtBridge.Stop();
+        try { _eventCts?.Cancel(); } catch { }
         if (_mpv != IntPtr.Zero)
         {
+            try { LibMpvInterop.mpv_wakeup(_mpv); } catch { }
+            try { _eventDrainTask?.Wait(300); } catch { }
             try { LibMpvInterop.mpv_terminate_destroy(_mpv); } catch { }
             _mpv = IntPtr.Zero;
         }
+        try { _eventCts?.Dispose(); } catch { }
+        _eventCts = null;
+        _eventDrainTask = null;
+        _appliedHwDec = null;
+        _appliedAudioDevice = null;
+        _appliedLoudnessNorm = null;
     }
 
     protected override void Dispose(bool disposing)
@@ -389,6 +452,7 @@ public sealed class MpvHostControl : HwndHost
         {
             _disposed = true;
             DestroyMpv();
+            _srtBridge.Dispose();
         }
         base.Dispose(disposing);
     }

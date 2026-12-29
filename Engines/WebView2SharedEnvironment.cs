@@ -7,12 +7,13 @@ namespace MultiViewStudio.Engines;
 public static class WebView2SharedEnvironment
 {
     private static readonly SemaphoreSlim InitLock = new(1, 1);
+    private static readonly object CoresLock = new();
+    private static readonly HashSet<CoreWebView2> ActiveCores = new();
     private static CoreWebView2Environment? _env;
-    private static CoreWebView2? _lastActiveCore;
 
     public static void ApplySecuritySettings(CoreWebView2 core)
     {
-        _lastActiveCore = core;
+        lock (CoresLock) { ActiveCores.Add(core); }
         try
         {
             core.Settings.IsPasswordAutosaveEnabled = false;
@@ -20,6 +21,12 @@ public static class WebView2SharedEnvironment
             core.Settings.AreDevToolsEnabled = false;
         }
         catch { }
+    }
+
+    public static void UnregisterCore(CoreWebView2? core)
+    {
+        if (core == null) return;
+        lock (CoresLock) { ActiveCores.Remove(core); }
     }
 
     public static async Task EnsureInitializedAsync(WebView2 webView, bool preferEmbedded, bool inPrivate)
@@ -39,11 +46,41 @@ public static class WebView2SharedEnvironment
 
     public static async Task<bool> ClearAllWebSessionDataAsync()
     {
-        try
+        CoreWebView2[] snapshot;
+        lock (CoresLock) { snapshot = ActiveCores.ToArray(); }
+
+        // Prefer a live non-InPrivate profile so persistent cookies/tokens are always cleared
+        CoreWebView2? fallbackCore = null;
+        foreach (var core in snapshot)
         {
-            if (_lastActiveCore?.Profile != null)
+            try
             {
-                await _lastActiveCore.Profile.ClearBrowsingDataAsync(
+                var profile = core.Profile;
+                if (profile == null) continue;
+                if (!profile.IsInPrivateModeEnabled)
+                {
+                    await profile.ClearBrowsingDataAsync(
+                        CoreWebView2BrowsingDataKinds.Cookies |
+                        CoreWebView2BrowsingDataKinds.LocalStorage |
+                        CoreWebView2BrowsingDataKinds.IndexedDb |
+                        CoreWebView2BrowsingDataKinds.PasswordAutosave |
+                        CoreWebView2BrowsingDataKinds.GeneralAutofill |
+                        CoreWebView2BrowsingDataKinds.CacheStorage);
+                    return true;
+                }
+                fallbackCore ??= core;
+            }
+            catch
+            {
+                lock (CoresLock) { ActiveCores.Remove(core); }
+            }
+        }
+
+        if (fallbackCore != null)
+        {
+            try
+            {
+                await fallbackCore.Profile.ClearBrowsingDataAsync(
                     CoreWebView2BrowsingDataKinds.Cookies |
                     CoreWebView2BrowsingDataKinds.LocalStorage |
                     CoreWebView2BrowsingDataKinds.IndexedDb |
@@ -52,8 +89,8 @@ public static class WebView2SharedEnvironment
                     CoreWebView2BrowsingDataKinds.CacheStorage);
                 return true;
             }
+            catch { }
         }
-        catch { }
         return false;
     }
 
@@ -74,13 +111,30 @@ public static class WebView2SharedEnvironment
 
             var options = new CoreWebView2EnvironmentOptions
             {
-                AdditionalBrowserArguments = "--autoplay-policy=no-user-gesture-required --disable-features=PreloadMediaEngagementData"
+                AdditionalBrowserArguments =
+                    "--autoplay-policy=no-user-gesture-required " +
+                    "--disable-features=PreloadMediaEngagementData " +
+                    "--disable-background-timer-throttling " +
+                    "--disable-renderer-backgrounding " +
+                    "--disable-backgrounding-occluded-windows"
             };
 
-            _env = await CoreWebView2Environment.CreateAsync(
-                runtimeDir,
-                EmbeddedRuntimeExtractor.WebView2UserDataDir,
-                options);
+            try
+            {
+                _env = await CoreWebView2Environment.CreateAsync(
+                    runtimeDir,
+                    EmbeddedRuntimeExtractor.WebView2UserDataDir,
+                    options);
+            }
+            catch when (runtimeDir != null)
+            {
+                // Corrupt/incomplete extracted fixed runtime -> invalidate marker & fallback to system Evergreen WebView2
+                EmbeddedRuntimeExtractor.InvalidateExtractedRuntimeMarker();
+                _env = await CoreWebView2Environment.CreateAsync(
+                    null,
+                    EmbeddedRuntimeExtractor.WebView2UserDataDir,
+                    options);
+            }
             return _env;
         }
         finally
@@ -124,6 +178,7 @@ public static class WebView2SharedEnvironment
                 if (code === 'F9') return { type: 'mv_shortcut', action: 'stats' };
                 if (code === 'F10') return { type: 'mv_shortcut', action: 'hover_lock' };
                 if (code === 'F11') return { type: 'mv_shortcut', action: 'fullscreen' };
+                if (code === 'F12') return { type: 'mv_shortcut', action: 'snapshot' };
                 if (code === 'Escape') return { type: 'mv_shortcut', action: 'escape' };
                 return null;
               }
@@ -150,20 +205,19 @@ public static class WebView2SharedEnvironment
               });
 
               window.addEventListener('keydown', (e) => {
+                if (!window.chrome || !window.chrome.webview) return;
                 const msg = matchShortcut(e);
                 if (!msg) return;
                 e.preventDefault();
                 e.stopImmediatePropagation();
                 e.stopPropagation();
                 try {
-                  if (window.chrome && window.chrome.webview) {
-                    window.chrome.webview.postMessage(JSON.stringify(msg));
-                  }
+                  window.chrome.webview.postMessage(JSON.stringify(msg));
                 } catch {}
               }, true);
 
               window.addEventListener('keypress', (e) => {
-                if (matchShortcut(e)) {
+                if (window.chrome && window.chrome.webview && matchShortcut(e)) {
                   e.preventDefault();
                   e.stopImmediatePropagation();
                   e.stopPropagation();
@@ -171,7 +225,7 @@ public static class WebView2SharedEnvironment
               }, true);
 
               window.addEventListener('keyup', (e) => {
-                if (matchShortcut(e)) {
+                if (window.chrome && window.chrome.webview && matchShortcut(e)) {
                   e.preventDefault();
                   e.stopImmediatePropagation();
                   e.stopPropagation();
@@ -193,14 +247,26 @@ public static class WebView2SharedEnvironment
               const cropOn = {{(cropEnabled ? "true" : "false")}};
               const gainVal = {{gain.ToString(System.Globalization.CultureInfo.InvariantCulture)}};
 
-              // 1. Web UI Crop Mode: isolate main <video> to fill viewport
+              // 1. Web UI Crop Mode: isolate main <video> to fill viewport (with SPA MutationObserver)
               const styleId = '__mv_crop_style__';
               let styleEl = document.getElementById(styleId);
+              const markBestVideo = () => {
+                let bestVideo = null;
+                let bestArea = 0;
+                document.querySelectorAll('video').forEach(v => {
+                  v.classList.remove('__mv_target_video__');
+                  const r = v.getBoundingClientRect();
+                  const area = (r.width || v.videoWidth || 1) * (r.height || v.videoHeight || 1);
+                  if (area > bestArea) { bestArea = area; bestVideo = v; }
+                });
+                if (bestVideo) bestVideo.classList.add('__mv_target_video__');
+                return bestVideo;
+              };
               if (cropOn) {
                 if (!styleEl) {
                   styleEl = document.createElement('style');
                   styleEl.id = styleId;
-                  document.head.appendChild(styleEl);
+                  (document.head || document.documentElement).appendChild(styleEl);
                 }
                 styleEl.textContent = `
                   html, body { overflow: hidden !important; background: #000 !important; margin: 0 !important; padding: 0 !important; }
@@ -216,25 +282,26 @@ public static class WebView2SharedEnvironment
                     background: #000 !important;
                   }
                 `;
-                let bestVideo = null;
-                let bestArea = 0;
-                document.querySelectorAll('video').forEach(v => {
-                  v.classList.remove('__mv_target_video__');
-                  const r = v.getBoundingClientRect();
-                  const area = (r.width || v.videoWidth || 1) * (r.height || v.videoHeight || 1);
-                  if (area > bestArea) { bestArea = area; bestVideo = v; }
-                });
-                if (bestVideo) bestVideo.classList.add('__mv_target_video__');
-              } else if (styleEl) {
-                styleEl.remove();
+                markBestVideo();
+                if (!window.__mvCropObs && document.body) {
+                  window.__mvCropObs = new MutationObserver(() => {
+                    if (document.getElementById(styleId) && !document.querySelector('video.__mv_target_video__')) {
+                      markBestVideo();
+                    }
+                  });
+                  window.__mvCropObs.observe(document.body, { childList: true, subtree: true });
+                }
+              } else {
+                if (window.__mvCropObs) { try { window.__mvCropObs.disconnect(); } catch {} window.__mvCropObs = null; }
+                if (styleEl) styleEl.remove();
                 document.querySelectorAll('video.__mv_target_video__').forEach(v => v.classList.remove('__mv_target_video__'));
               }
 
-              // 2. Apply volume safely (0~1 direct; avoid createMediaElementSource which silences cross-origin CDN streams in Chromium)
+              // 2. Apply volume safely to active media without force-unmuting idle hover previews/ads
+              const targetVol = Math.min(1.0, Math.max(0.0, gainVal));
               document.querySelectorAll('video, audio').forEach(m => {
                 try {
-                  m.muted = false;
-                  m.volume = Math.min(1.0, Math.max(0.0, gainVal));
+                  m.volume = targetVol;
                 } catch {}
               });
             })();
@@ -295,18 +362,19 @@ public static class WebView2SharedEnvironment
         if (webView.CoreWebView2 == null) return;
         const string js = """
             (() => {
-              let jumped = false;
+              let foundLive = false;
               document.querySelectorAll('video').forEach(v => {
+                if (v.readyState >= 2) foundLive = true;
                 if (v.seekable && v.seekable.length > 0) {
                   const end = v.seekable.end(v.seekable.length - 1);
                   if (isFinite(end) && end - v.currentTime > 1.5) {
                     v.currentTime = Math.max(0, end - 0.5);
-                    jumped = true;
+                    foundLive = true;
                   }
                 }
                 if (v.paused) v.play().catch(() => {});
               });
-              return jumped;
+              return foundLive;
             })();
             """;
         try

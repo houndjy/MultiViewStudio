@@ -1,4 +1,5 @@
 import SwiftUI
+import CryptoKit
 #if canImport(MobileVLCKit)
 import MobileVLCKit
 #endif
@@ -31,7 +32,8 @@ struct VlcSlotView: UIViewRepresentable {
         coord.localLoop = config.localLoop
         coord.applyAudio(unmuted: isAudioActive, gain: config.volumeGain)
 
-        let sig = "\(config.kind.rawValue)|\(config.url)|\(config.srtLatencyMs)|\(config.srtStreamId)|\(config.srtPassphrase.count)"
+        let passHash = Self.hashPassphrase(config.srtPassphrase)
+        let sig = "\(config.kind.rawValue)|\(config.url)|\(config.srtLatencyMs)|\(config.srtStreamId)|\(passHash)"
         if coord.lastSignature != sig {
             coord.lastSignature = sig
             coord.resetReconnect()
@@ -45,6 +47,12 @@ struct VlcSlotView: UIViewRepresentable {
         if config.kind == .local {
             coord.applyLocalPlayback(paused: isPaused, speed: config.localSpeed)
         }
+    }
+
+    private static func hashPassphrase(_ pass: String) -> String {
+        guard !pass.isEmpty else { return "0" }
+        let digest = SHA256.hash(data: Data(pass.utf8))
+        return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
     }
 
     static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
@@ -132,7 +140,7 @@ struct VlcSlotView: UIViewRepresentable {
             }
             let mediaUrl: URL?
             if config.kind == .local {
-                mediaUrl = trimmed.hasPrefix("file://") ? URL(string: trimmed) : URL(fileURLWithPath: trimmed)
+                mediaUrl = LocalVideoPathHelper.resolveUrl(for: trimmed)
             } else {
                 mediaUrl = URL(string: trimmed)
             }
@@ -184,9 +192,19 @@ struct VlcSlotView: UIViewRepresentable {
             let state = player.state
             if state == .playing {
                 reconnectAttempts = 0
+                // Re-enforce mute/volume after MobileVLCKit initializes audio output
+                player.audio?.isMuted = isMuted
+                player.audio?.volume = Int32(volumeGain)
+                if cfg.kind == .local {
+                    let targetRate = Float(max(0.5, min(2.0, cfg.localSpeed)))
+                    if !lastPaused && abs(player.rate - targetRate) > 0.05 {
+                        player.rate = targetRate
+                    }
+                }
                 let size = player.videoSize
                 let stats = player.media?.statistics
-                let mbps = Double(stats?.demuxBitrate ?? 0) * 8.0 / 1000.0
+                // LibVLC f_demux_bitrate * 8000 = kb/s -> * 8.0 = Mbps
+                let mbps = Double(stats?.demuxBitrate ?? 0) * 8.0
                 let lost = stats?.lostPictures ?? 0
                 let encTag = (cfg.kind == .srt && !cfg.srtPassphrase.isEmpty) ? "🔒 " : ""
                 let resStr = (size.width > 0 && size.height > 0) ? "\(Int(size.width))x\(Int(size.height))" : "VideoToolbox"
@@ -201,7 +219,12 @@ struct VlcSlotView: UIViewRepresentable {
         }
 
         private func scheduleReconnect() {
-            guard autoReconnectSec > 0, reconnectTimer == nil, let cfg = currentConfig else { return }
+            guard let cfg = currentConfig else { return }
+            if autoReconnectSec <= 0 {
+                onStatusChanged("⚠ OFFLINE", "연결 끊김 — ↻ 터치로 재연결", true)
+                return
+            }
+            guard reconnectTimer == nil else { return }
             if reconnectAttempts >= maxReconnectAttempts {
                 onStatusChanged("⚠ 재연결 실패", "최대 재시도 도달 — ↻ 터치로 재연결", true)
                 return

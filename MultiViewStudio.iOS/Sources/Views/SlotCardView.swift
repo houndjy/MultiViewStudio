@@ -67,6 +67,18 @@ struct SlotCardView: View {
             RoundedRectangle(cornerRadius: 6)
                 .stroke(borderColor, lineWidth: isAudioActive || isAlert ? 2.2 : 1.2)
         )
+        .onChange(of: config.kind) { _ in
+            isAlert = false
+            localPaused = false
+        }
+        .onChange(of: config.url) { _ in
+            isAlert = false
+            localPaused = false
+        }
+        .onChange(of: store.currentPresetIndex) { _ in
+            isAlert = false
+            localPaused = false
+        }
     }
 
     private var borderColor: Color {
@@ -164,6 +176,7 @@ struct SlotCardView: View {
             .onTapGesture {
                 if !store.settings.touchLock { onConfigure() }
             }
+            .onAppear { statusPill = config.platformLabel; statsText = "Desktop only"; isAlert = false }
         } else if config.kind == .web {
             WebSlotView(
                 urlString: config.url,
@@ -175,9 +188,7 @@ struct SlotCardView: View {
                 reloadToken: store.reloadTokens[slotIndex],
                 backToken: store.backTokens[slotIndex],
                 onUrlNavigated: { newUrl in
-                    var updated = config
-                    updated.url = newUrl
-                    store.presets[store.currentPresetIndex].slots[slotIndex] = updated
+                    store.updateSlotUrl(slotIndex: slotIndex, url: newUrl)
                 },
                 onStatsUpdated: { info in
                     statusPill = "● LIVE"
@@ -194,11 +205,12 @@ struct SlotCardView: View {
                 loopEnabled: config.localLoop,
                 playbackSpeed: config.localSpeed,
                 isPaused: config.kind == .local ? localPaused : false,
+                autoReconnectSec: store.settings.autoReconnectSeconds,
                 reloadToken: store.reloadTokens[slotIndex],
-                onStatsUpdated: { info in
-                    statusPill = config.kind == .local ? (localPaused ? "⏸ PAUSE" : "▶ PLAY") : "● HLS"
+                onStatusChanged: { pill, info, alert in
+                    statusPill = pill
                     statsText = info
-                    isAlert = false
+                    isAlert = alert
                 }
             )
             .onTapGesture(count: 2) {

@@ -11,8 +11,41 @@ public static class ProcessAudioMeterService
     private static readonly int CurrentPid = Process.GetCurrentProcess().Id;
     private static DateTime _lastRefreshUtc = DateTime.MinValue;
     private static readonly Dictionary<int, (float Left, float Right)> PeakByPid = new();
+    private static readonly Dictionary<int, bool> WebViewPidCache = new();
+    private static string? _cachedDeviceId;
+    private static MMDevice? _cachedDevice;
     private static (float Left, float Right) _appPeak;
     private static (float Left, float Right) _webMaxPeak;
+
+    private static MMDevice? GetOrResolveDevice(string? deviceId)
+    {
+        var norm = deviceId ?? string.Empty;
+        if (_cachedDevice != null && _cachedDeviceId == norm)
+            return _cachedDevice;
+
+        try { _cachedDevice?.Dispose(); } catch { }
+        _cachedDevice = AudioDeviceService.ResolveDevice(deviceId);
+        _cachedDeviceId = norm;
+        return _cachedDevice;
+    }
+
+    private static bool IsWebView2Process(int pid)
+    {
+        if (WebViewPidCache.TryGetValue(pid, out bool cached))
+            return cached;
+
+        bool isWv2 = false;
+        try
+        {
+            using var proc = Process.GetProcessById(pid);
+            isWv2 = proc.ProcessName.Contains("webview2", StringComparison.OrdinalIgnoreCase);
+        }
+        catch { }
+
+        if (WebViewPidCache.Count > 256) WebViewPidCache.Clear();
+        WebViewPidCache[pid] = isWv2;
+        return isWv2;
+    }
 
     public static void RefreshIfStale(string? deviceId)
     {
@@ -21,7 +54,7 @@ public static class ProcessAudioMeterService
 
         try
         {
-            using var device = AudioDeviceService.ResolveDevice(deviceId);
+            var device = GetOrResolveDevice(deviceId);
             if (device == null) return;
 
             var sessions = device.AudioSessionManager.Sessions;
@@ -31,7 +64,7 @@ public static class ProcessAudioMeterService
 
             for (int i = 0; i < sessions.Count; i++)
             {
-                var session = sessions[i];
+                using var session = sessions[i];
                 int pid = (int)session.GetProcessID;
                 var meter = session.AudioMeterInformation;
                 float master = meter.MasterPeakValue;
@@ -59,26 +92,23 @@ public static class ProcessAudioMeterService
                     appL = Math.Max(appL, l);
                     appR = Math.Max(appR, r);
                 }
-                else if (master > 0.001f)
+                else if (master > 0.001f && IsWebView2Process(pid))
                 {
-                    try
-                    {
-                        using var proc = Process.GetProcessById(pid);
-                        var pname = proc.ProcessName;
-                        if (pname.Contains("webview2", StringComparison.OrdinalIgnoreCase))
-                        {
-                            webL = Math.Max(webL, l);
-                            webR = Math.Max(webR, r);
-                        }
-                    }
-                    catch { }
+                    webL = Math.Max(webL, l);
+                    webR = Math.Max(webR, r);
                 }
             }
 
             _appPeak = (appL, appR);
             _webMaxPeak = (webL, webR);
         }
-        catch { }
+        catch
+        {
+            // Device may have been unplugged; force re-resolve on next tick
+            try { _cachedDevice?.Dispose(); } catch { }
+            _cachedDevice = null;
+            _cachedDeviceId = null;
+        }
     }
 
     public static (float Left, float Right) GetAppPeak(string? deviceId)

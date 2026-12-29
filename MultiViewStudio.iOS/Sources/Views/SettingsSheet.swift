@@ -6,6 +6,7 @@ struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var newPresetName: String = ""
+    @State private var renamePresetText: String = ""
     @State private var showJsonImporter: Bool = false
     @State private var exportedFileUrl: URL? = nil
 
@@ -35,6 +36,23 @@ struct SettingsSheet: View {
                             newPresetName = ""
                         }
                         .buttonStyle(.borderedProminent)
+                    }
+
+                    HStack {
+                        TextField(store.t("현재 프리셋 이름 변경", "Rename Current Preset"), text: $renamePresetText)
+                        Button(store.t("변경", "Rename")) {
+                            store.renameCurrentPreset(to: renamePresetText)
+                            exportedFileUrl = store.exportCurrentPresetJson()
+                        }
+                        .buttonStyle(.bordered)
+                    }
+
+                    Button {
+                        store.duplicateCurrentPreset()
+                        renamePresetText = store.currentPreset.name
+                        exportedFileUrl = store.exportCurrentPresetJson()
+                    } label: {
+                        Label(store.t("현재 프리셋 복제", "Duplicate Current Preset"), systemImage: "plus.square.on.square")
                     }
 
                     Button {
@@ -87,12 +105,11 @@ struct SettingsSheet: View {
                 }
             }
             .onAppear {
+                renamePresetText = store.currentPreset.name
                 exportedFileUrl = store.exportCurrentPresetJson()
             }
             .onChange(of: store.currentPresetIndex) { _ in
-                exportedFileUrl = store.exportCurrentPresetJson()
-            }
-            .onChange(of: store.presets) { _ in
+                renamePresetText = store.currentPreset.name
                 exportedFileUrl = store.exportCurrentPresetJson()
             }
             .onChange(of: store.settings) { _ in
@@ -104,7 +121,10 @@ struct SettingsSheet: View {
                 allowsMultipleSelection: false
             ) { result in
                 if case .success(let urls) = result, let url = urls.first {
-                    _ = store.importDesktopPresetJson(from: url)
+                    if store.importDesktopPresetJson(from: url) {
+                        renamePresetText = store.currentPreset.name
+                        exportedFileUrl = store.exportCurrentPresetJson()
+                    }
                 }
             }
         }

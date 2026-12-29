@@ -1,17 +1,79 @@
 import SwiftUI
 
+/// Isolated clock & On-Air elapsed timer child view so 0.25s timer ticks never invalidate MainView's multiviewGrid.
+private struct ClockTimerView: View {
+    let palette: AppPalette
+    let compactHud: Bool
+    let onResetToast: () -> Void
+
+    @State private var nowClock: String = Self.clockFormatter.string(from: Date())
+    @State private var onAirRunning: Bool = false
+    @State private var onAirElapsed: TimeInterval = 0
+    @State private var onAirLastTick: Date = Date()
+
+    private let clockTimer = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
+    private static let clockFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("🕒 \(nowClock)")
+                .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                .foregroundColor(compactHud ? .white : palette.textPrimary)
+
+            Text("⏱ \(Self.formatElapsed(onAirElapsed))")
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundColor(onAirRunning || compactHud ? .white : palette.textPrimary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(onAirRunning ? palette.accent : (compactHud ? Color.white.opacity(0.16) : palette.buttonBg))
+                .cornerRadius(4)
+                .onTapGesture {
+                    onAirRunning.toggle()
+                    onAirLastTick = Date()
+                }
+                .onLongPressGesture {
+                    onAirRunning = false
+                    onAirElapsed = 0
+                    onResetToast()
+                }
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(compactHud ? Color.black.opacity(0.72) : palette.inputBg)
+        .cornerRadius(6)
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(compactHud ? Color.white.opacity(0.22) : palette.border, lineWidth: 1))
+        .onReceive(clockTimer) { date in
+            let nextClock = Self.clockFormatter.string(from: date)
+            if nextClock != nowClock {
+                nowClock = nextClock
+            }
+            if onAirRunning {
+                onAirElapsed += date.timeIntervalSince(onAirLastTick)
+                onAirLastTick = date
+            }
+        }
+    }
+
+    private static func formatElapsed(_ sec: TimeInterval) -> String {
+        let total = max(0, Int(sec))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        return String(format: "%02d:%02d:%02d", h, m, s)
+    }
+}
+
 struct MainView: View {
     @EnvironmentObject var store: PresetStore
     @Environment(\.horizontalSizeClass) private var hSizeClass
 
     @State private var editingSlotIndex: Int? = nil
     @State private var showSettings: Bool = false
-    @State private var nowClock: String = Self.formatClock(Date())
-    @State private var onAirRunning: Bool = false
-    @State private var onAirElapsed: TimeInterval = 0
-    @State private var onAirLastTick: Date = Date()
 
-    private let clockTimer = Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()
     private var palette: AppPalette { AppPalette.forTheme(dark: store.settings.isDarkTheme) }
     private var isCompact: Bool { hSizeClass == .compact }
 
@@ -27,6 +89,30 @@ struct MainView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .background(palette.appBg.ignoresSafeArea())
+
+            // Floating mini clock / audio tally HUD in Clean View (fullscreen)
+            if store.settings.cleanView && store.settings.showClock {
+                VStack {
+                    HStack(spacing: 8) {
+                        ClockTimerView(palette: palette, compactHud: true) {
+                            store.showToast(store.t("타이머 00:00:00 리셋", "Timer Reset"))
+                        }
+                        Text(audioStatusSummary)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(store.activeAudioSlots.isEmpty ? .white.opacity(0.8) : palette.audioActive)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.black.opacity(0.72))
+                            .cornerRadius(6)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .stroke(store.activeAudioSlots.isEmpty ? Color.white.opacity(0.22) : palette.audioActive, lineWidth: 1)
+                            )
+                    }
+                    .padding(.top, 8)
+                    Spacer()
+                }
+            }
 
             // Floating clean-view exit pill
             if store.settings.cleanView {
@@ -72,18 +158,11 @@ struct MainView: View {
                     .padding(.bottom, store.settings.cleanView ? 44 : 16)
                     .transition(.opacity)
             }
+
+            // Hidden iPad hardware keyboard shortcuts (1~9 solo, M mute, H clean, Esc restore)
+            keyboardShortcutsLayer
         }
         .statusBarHidden(store.settings.cleanView)
-        .onReceive(clockTimer) { date in
-            let nextClock = Self.formatClock(date)
-            if nextClock != nowClock {
-                nowClock = nextClock
-            }
-            if onAirRunning {
-                onAirElapsed += date.timeIntervalSince(onAirLastTick)
-                onAirLastTick = date
-            }
-        }
         .sheet(isPresented: Binding(
             get: { editingSlotIndex != nil },
             set: { if !$0 { editingSlotIndex = nil } }
@@ -99,6 +178,38 @@ struct MainView: View {
             SettingsSheet()
                 .environmentObject(store)
         }
+    }
+
+    private var keyboardShortcutsLayer: some View {
+        Group {
+            ForEach(0..<9, id: \.self) { idx in
+                Button("") {
+                    if idx < store.layout.visibleSlotCount || store.maximizedSlotIndex != nil {
+                        store.toggleAudio(slotIndex: idx, multi: false)
+                    }
+                }
+                .keyboardShortcut(KeyEquivalent(Character("\(idx + 1)")), modifiers: [])
+            }
+            Button("") { store.muteAll() }
+                .keyboardShortcut("m", modifiers: [])
+            Button("") {
+                store.settings.cleanView.toggle()
+                store.saveAll()
+            }
+            .keyboardShortcut("h", modifiers: [])
+            Button("") {
+                if store.maximizedSlotIndex != nil {
+                    store.maximizedSlotIndex = nil
+                } else if store.settings.cleanView {
+                    store.settings.cleanView = false
+                    store.saveAll()
+                }
+            }
+            .keyboardShortcut(.escape, modifiers: [])
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0.001)
+        .allowsHitTesting(false)
     }
 
     private var topToolbar: some View {
@@ -150,9 +261,9 @@ struct MainView: View {
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(palette.border, lineWidth: 1))
                 }
 
-                // Layout Switcher (2x2, 3x3, 2+5 + 1+2 on compact iPhone)
+                // Layout Switcher (show 1+2 on compact iPhone or whenever active)
                 HStack(spacing: 2) {
-                    if isCompact {
+                    if isCompact || store.layout.normalized == .top1Bottom2 {
                         layoutBtn(.top1Bottom2)
                     }
                     layoutBtn(.grid2x2)
@@ -164,35 +275,11 @@ struct MainView: View {
                 .cornerRadius(6)
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(palette.border, lineWidth: 1))
 
-                // Live Digital Clock + Clickable On-Air Elapsed Timer
+                // Live Digital Clock + Clickable On-Air Elapsed Timer (isolated view)
                 if store.settings.showClock {
-                    HStack(spacing: 6) {
-                        Text("🕒 \(nowClock)")
-                            .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                            .foregroundColor(palette.textPrimary)
-
-                        Text("⏱ \(Self.formatElapsed(onAirElapsed))")
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .foregroundColor(onAirRunning ? .white : palette.textPrimary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(onAirRunning ? palette.accent : palette.buttonBg)
-                            .cornerRadius(4)
-                            .onTapGesture {
-                                onAirRunning.toggle()
-                                onAirLastTick = Date()
-                            }
-                            .onLongPressGesture {
-                                onAirRunning = false
-                                onAirElapsed = 0
-                                store.showToast(store.t("타이머 00:00:00 리셋", "Timer Reset"))
-                            }
+                    ClockTimerView(palette: palette, compactHud: false) {
+                        store.showToast(store.t("타이머 00:00:00 리셋", "Timer Reset"))
                     }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(palette.inputBg)
-                    .cornerRadius(6)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(palette.border, lineWidth: 1))
                 }
 
                 // Audio Status Pill
@@ -208,7 +295,7 @@ struct MainView: View {
                             .stroke(store.activeAudioSlots.isEmpty ? palette.border : palette.audioActive, lineWidth: 1)
                     )
 
-                // Mute All -> Touch Lock Toggle -> Stats -> Clean -> Sync -> Theme -> Settings
+                // Mute All -> Touch Lock -> Stats -> Clean -> Sync -> Sleep All -> Theme -> Settings
                 toolbarBtn(store.t("음소거", "Mute")) { store.muteAll() }
 
                 toolbarBtn(
@@ -231,6 +318,13 @@ struct MainView: View {
                 }
 
                 toolbarBtn(store.t("동기화", "Sync")) { store.syncAllVisible() }
+
+                toolbarBtn(
+                    store.isAllSleeping ? store.t("▶ 복귀", "▶ Wake") : store.t("⏸ 절전", "⏸ Sleep"),
+                    active: store.isAllSleeping
+                ) {
+                    store.toggleSleepAll()
+                }
 
                 toolbarBtn(store.settings.isDarkTheme ? "☀️" : "🌙") {
                     store.settings.isDarkTheme.toggle()
@@ -345,19 +439,5 @@ struct MainView: View {
         }
         let nums = store.activeAudioSlots.sorted().map { "\($0 + 1)" }.joined(separator: ",")
         return "🔊 CH \(nums)"
-    }
-
-    private static func formatClock(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm:ss"
-        return f.string(from: date)
-    }
-
-    private static func formatElapsed(_ sec: TimeInterval) -> String {
-        let total = max(0, Int(sec))
-        let h = total / 3600
-        let m = (total % 3600) / 60
-        let s = total % 60
-        return String(format: "%02d:%02d:%02d", h, m, s)
     }
 }

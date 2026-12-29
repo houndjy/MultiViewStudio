@@ -56,7 +56,7 @@
             <StackPanel>
               <TextBlock Text="단축키 안내 / Shortcuts" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4" />
               <TextBlock FontFamily="Consolas" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" LineHeight="17">
-                1 ~ 9 / Numpad 1~9 : 해당 슬롯 오디오 솔로 (재입력 시 전체 음소거)&#x0a;Shift + 1 ~ 9      : 복수 슬롯 동시 청취 토글&#x0a;Tab                : 타겟 슬롯 전체화면 확대 / 멀티뷰 복귀&#x0a;F9 / F10 / F11     : 상세 통계 오버레이 / 마우스 오버 잠금 / 전체화면&#x0a;M / H / ESC        : 전체 음소거 / 클린뷰 / 확대·전체화면 복귀
+                1 ~ 9 / Numpad 1~9 : 해당 슬롯 오디오 솔로 (재입력 시 전체 음소거)&#x0a;Shift + 1 ~ 9      : 복수 슬롯 동시 청취 토글&#x0a;Tab                : 타겟 슬롯 전체화면 확대 / 멀티뷰 복귀&#x0a;F9 / F10 / F11 / F12 : 상세 통계 / 마우스 잠금 / 전체화면 / 스냅샷 캡처&#x0a;M / H / ESC        : 전체 음소거 / 클린뷰 / 확대·전체화면 복귀
               </TextBlock>
             </StackPanel>
           </Border>
@@ -118,23 +118,27 @@
 
           <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,0,0,10">
             <StackPanel>
-              <CheckBox x:Name="FreezeAlertCheck" Content="영상 멈춤(Freeze) 또는 스트림 끊김 감지 시 적색 경고" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8" />
-              <CheckBox x:Name="BlackAlertCheck" Content="전체 블랙(Black Screen) 감지 및 실제 시각 로그 자동 기록" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,8" />
+              <CheckBox x:Name="FreezeAlertCheck" Content="영상 멈춤(Freeze) 또는 스트림 끊김 감지 시 적색 경고" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,7" />
+              <CheckBox x:Name="BlackAlertCheck" Content="전체 블랙(Black Screen) 감지 및 실제 시각 로그 자동 기록" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,7" />
+              <CheckBox x:Name="AutoSnapshotBlackCheck" Content="블랙 화면 감지 시 해당 슬롯 PNG 스냅샷 자동 저장 (수동: F12)" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,7" />
               <CheckBox x:Name="ShowVuCheck" Content="모든 슬롯 우측 실시간 스테레오 VU 미터 표시 (무음 지속 시 테두리만 적색 표시)" Foreground="{DynamicResource TextPrimaryBrush}" />
             </StackPanel>
           </Border>
 
           <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="10">
             <DockPanel>
-              <Button DockPanel.Dock="Right" Content="블랙 로그 폴더 열기" Style="{StaticResource MvButtonStyle}" Click="OpenBlackLogs_Click" />
-              <TextBlock Text="블랙 화면 발생·복구 시각과 지속 시간이 일자별 로그 파일로 자동 저장됩니다." FontSize="11" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,10,0" />
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button x:Name="BtnOpenSnapshots" Content="스냅샷 폴더" Style="{StaticResource MvButtonStyle}" Margin="0,0,6,0" Click="OpenSnapshots_Click" />
+                <Button x:Name="BtnOpenLogs" Content="블랙 로그 폴더" Style="{StaticResource MvButtonStyle}" Click="OpenBlackLogs_Click" />
+              </StackPanel>
+              <TextBlock Text="블랙·무음·끊김 로그 및 스냅샷(F12)이 일자별 폴더로 자동 저장됩니다." FontSize="11" Foreground="{DynamicResource TextMutedBrush}" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,10,0" />
             </DockPanel>
           </Border>
         </StackPanel>
       </TabItem>
 
       <!-- TAB 3: External Control API & Web Session -->
-      <TabItem Header="외부 제어 &amp; 세션">
+      <TabItem x:Name="TabExternal" Header="외부 제어 &amp; 세션">
         <StackPanel Margin="12">
           <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="6" Padding="12" Margin="0,0,0,10">
             <StackPanel>

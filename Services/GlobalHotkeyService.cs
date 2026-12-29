@@ -21,6 +21,9 @@ public sealed class GlobalHotkeyService : IDisposable
     private IntPtr _hwnd;
     private bool _registered;
 
+    public int RegisteredCount { get; private set; }
+    public bool HasConflict => _registered && RegisteredCount < 10;
+
     public event Action<int>? SlotAudioTriggered; // 0..8
     public event Action? MuteAllTriggered;
 
@@ -45,13 +48,17 @@ public sealed class GlobalHotkeyService : IDisposable
     private void RegisterAll()
     {
         if (_hwnd == IntPtr.Zero || _registered) return;
+        int ok = 0;
         // Alt + 1..9
         for (int i = 0; i < 9; i++)
         {
-            RegisterHotKey(_hwnd, HOTKEY_BASE_ID + i, MOD_ALT | MOD_NOREPEAT, (uint)(0x31 + i));
+            if (RegisterHotKey(_hwnd, HOTKEY_BASE_ID + i, MOD_ALT | MOD_NOREPEAT, (uint)(0x31 + i)))
+                ok++;
         }
         // Alt + 0 -> Mute All
-        RegisterHotKey(_hwnd, HOTKEY_BASE_ID + 9, MOD_ALT | MOD_NOREPEAT, 0x30);
+        if (RegisterHotKey(_hwnd, HOTKEY_BASE_ID + 9, MOD_ALT | MOD_NOREPEAT, 0x30))
+            ok++;
+        RegisteredCount = ok;
         _registered = true;
     }
 
@@ -62,6 +69,7 @@ public sealed class GlobalHotkeyService : IDisposable
         {
             UnregisterHotKey(_hwnd, HOTKEY_BASE_ID + i);
         }
+        RegisteredCount = 0;
         _registered = false;
     }
 

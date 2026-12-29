@@ -9,6 +9,7 @@ public sealed class MacMpvSession
 {
     public required Process Process { get; init; }
     public required string IpcSocketPath { get; init; }
+    public string? TempPlaylistPath { get; init; }
 }
 
 /// <summary>
@@ -20,7 +21,7 @@ public sealed class MacMpvSession
 public static class MacMpvHelper
 {
     private static readonly object TrackLock = new();
-    private static readonly HashSet<Process> ActiveProcesses = new();
+    private static readonly HashSet<MacMpvSession> ActiveSessions = new();
     private static bool _exitHooked;
 
     public static string? FindMpvBinary()
@@ -97,22 +98,21 @@ public static class MacMpvHelper
                 File.WriteAllText(tempPlaylist, "#EXTM3U\n" + url.Trim() + "\n", new UTF8Encoding(false));
             }
 
-            string safeTitle = (title ?? "MultiView").Replace("\"", "'").Replace("$", "").Replace("`", "");
+            string safeTitle = (title ?? "MultiView").Replace("\"", "'").Replace("$", "").Replace("`", "").Replace("\\", "");
             int parentPid = Environment.ProcessId;
             int clampedVol = Math.Clamp(volume, 0, 200);
 
             ProcessStartInfo psi;
             if (OperatingSystem.IsMacOS())
             {
-                // Parent-PID watchdog ensures mpv is terminated even if MultiViewStudio crashes or is SIGKILLed;
-                // playlist file is shredded shortly after mpv opens it; --load-unsafe-playlists allows srt:// & rtmp:// entries.
-                string script =
-                    $"\"{bin}\" --hwdec=videotoolbox --profile=low-latency --demuxer-lavf-probe-info=yes --demuxer-lavf-analyzeduration=2.0 --stream-buffer-size=128k --cache=no --force-window=yes --load-unsafe-playlists " +
-                    $"--input-ipc-server=\"{ipcPath}\" --title=\"{safeTitle}\" " +
-                    $"--mute={(muted ? "yes" : "no")} --volume={clampedVol} --playlist=\"{tempPlaylist}\" & " +
-                    $"MP=$!; (sleep 3; rm -f \"{tempPlaylist}\") & " +
-                    $"while kill -0 {parentPid} 2>/dev/null && kill -0 $MP 2>/dev/null; do sleep 1; done; " +
-                    $"kill $MP 2>/dev/null; rm -f \"{tempPlaylist}\" \"{ipcPath}\"";
+                // Pass all dynamic values via positional arguments ($1..$7) so shell metacharacters can never break quoting.
+                const string script =
+                    "\"$1\" --hwdec=videotoolbox --profile=low-latency --demuxer-lavf-probe-info=yes --demuxer-lavf-analyzeduration=2.0 " +
+                    "--stream-buffer-size=128k --cache=no --force-window=yes --load-unsafe-playlists " +
+                    "--input-ipc-server=\"$2\" --title=\"$3\" --mute=\"$4\" --volume=\"$5\" --playlist=\"$6\" & " +
+                    "MP=$!; (sleep 6; rm -f \"$6\") & " +
+                    "while kill -0 \"$7\" 2>/dev/null && kill -0 $MP 2>/dev/null; do sleep 1; done; " +
+                    "kill $MP 2>/dev/null; rm -f \"$6\" \"$2\"";
 
                 psi = new ProcessStartInfo
                 {
@@ -122,6 +122,14 @@ public static class MacMpvHelper
                 };
                 psi.ArgumentList.Add("-c");
                 psi.ArgumentList.Add(script);
+                psi.ArgumentList.Add("_");
+                psi.ArgumentList.Add(bin);
+                psi.ArgumentList.Add(ipcPath);
+                psi.ArgumentList.Add(safeTitle);
+                psi.ArgumentList.Add(muted ? "yes" : "no");
+                psi.ArgumentList.Add(clampedVol.ToString());
+                psi.ArgumentList.Add(tempPlaylist);
+                psi.ArgumentList.Add(parentPid.ToString());
             }
             else
             {
@@ -148,8 +156,9 @@ public static class MacMpvHelper
             var proc = Process.Start(psi);
             if (proc != null)
             {
-                lock (TrackLock) { ActiveProcesses.Add(proc); }
-                return new MacMpvSession { Process = proc, IpcSocketPath = ipcPath };
+                var sess = new MacMpvSession { Process = proc, IpcSocketPath = ipcPath, TempPlaylistPath = tempPlaylist };
+                lock (TrackLock) { ActiveSessions.Add(sess); }
+                return sess;
             }
         }
         catch
@@ -165,22 +174,35 @@ public static class MacMpvHelper
         if (session == null || string.IsNullOrWhiteSpace(session.IpcSocketPath)) return;
         try
         {
-            if (session.Process.HasExited || !File.Exists(session.IpcSocketPath)) return;
+            if (session.Process.HasExited) return;
             int clampedVol = Math.Clamp(volume, 0, 200);
             string payload =
                 $"{{\"command\":[\"set_property\",\"mute\",{(muted ? "true" : "false")}]}}\n" +
                 $"{{\"command\":[\"set_property\",\"volume\",{clampedVol}]}}\n";
             var bytes = Encoding.UTF8.GetBytes(payload);
-            _ = Task.Run(() =>
+            _ = Task.Run(async () =>
             {
-                try
+                for (int attempt = 0; attempt < 6; attempt++)
                 {
-                    using var sock = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
-                    sock.SendTimeout = 400;
-                    sock.Connect(new UnixDomainSocketEndPoint(session.IpcSocketPath));
-                    sock.Send(bytes);
+                    try
+                    {
+                        if (session.Process.HasExited) return;
+                        if (!File.Exists(session.IpcSocketPath))
+                        {
+                            await Task.Delay(250);
+                            continue;
+                        }
+                        using var sock = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+                        sock.SendTimeout = 400;
+                        sock.Connect(new UnixDomainSocketEndPoint(session.IpcSocketPath));
+                        sock.Send(bytes);
+                        return;
+                    }
+                    catch
+                    {
+                        await Task.Delay(200);
+                    }
                 }
-                catch { }
             });
         }
         catch { }
@@ -192,8 +214,13 @@ public static class MacMpvHelper
         session = null;
         if (s == null) return;
 
+        lock (TrackLock) { ActiveSessions.Remove(s); }
+        CleanupSessionFilesAndProcess(s);
+    }
+
+    private static void CleanupSessionFilesAndProcess(MacMpvSession s)
+    {
         var p = s.Process;
-        lock (TrackLock) { ActiveProcesses.Remove(p); }
         try
         {
             if (!p.HasExited)
@@ -202,6 +229,7 @@ public static class MacMpvHelper
         catch { }
         try { p.Dispose(); } catch { }
         try { if (File.Exists(s.IpcSocketPath)) File.Delete(s.IpcSocketPath); } catch { }
+        try { if (!string.IsNullOrWhiteSpace(s.TempPlaylistPath) && File.Exists(s.TempPlaylistPath)) File.Delete(s.TempPlaylistPath); } catch { }
     }
 
     private static void EnsureExitHook()
@@ -212,17 +240,14 @@ public static class MacMpvHelper
             _exitHooked = true;
             AppDomain.CurrentDomain.ProcessExit += (_, _) =>
             {
-                Process[] snapshot;
+                MacMpvSession[] snapshot;
                 lock (TrackLock)
                 {
-                    snapshot = ActiveProcesses.ToArray();
-                    ActiveProcesses.Clear();
+                    snapshot = ActiveSessions.ToArray();
+                    ActiveSessions.Clear();
                 }
-                foreach (var p in snapshot)
-                {
-                    try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
-                    try { p.Dispose(); } catch { }
-                }
+                foreach (var s in snapshot)
+                    CleanupSessionFilesAndProcess(s);
             };
         }
     }

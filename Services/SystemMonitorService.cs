@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 
 namespace MultiViewStudio.Services;
 
-public sealed class SystemMonitorService
+public sealed class SystemMonitorService : IDisposable
 {
     [StructLayout(LayoutKind.Sequential)]
     private struct IO_COUNTERS
@@ -101,13 +101,19 @@ public sealed class SystemMonitorService
             foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
             {
                 if (ni.OperationalStatus == OperationalStatus.Up &&
-                    ni.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+                    ni.NetworkInterfaceType != NetworkInterfaceType.Loopback &&
+                    ni.NetworkInterfaceType != NetworkInterfaceType.Tunnel)
                 {
-                    total += ni.GetIPv4Statistics().BytesReceived;
+                    total += ni.GetIPStatistics().BytesReceived;
                 }
             }
         }
         catch { }
         return total;
+    }
+
+    public void Dispose()
+    {
+        try { _process.Dispose(); } catch { }
     }
 }

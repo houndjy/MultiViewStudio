@@ -16,17 +16,17 @@
 * **Network Streams (NDI / OMT / SRT / RTMP)**:
   * **NDI (Dynamic Runtime)**: Automatic LAN discovery and low-bandwidth preview support via installed NDI Runtime (`Processing.NDI.Lib.x64.dll` loaded dynamically; no proprietary binaries bundled)
   * **OMT (Open Media Transport)**: Built-in LAN auto-discovery, sub-frame latency video rendering, multi-channel audio playback, and real-time stereo VU metering
-  * **SRT & RTMP**: Hardware-accelerated decoding (`libmpv` on Windows; `mpv` / VideoToolbox on macOS) with auto-reconnect and exact **SRT RTT, retransmission rate (%), and packet loss** telemetry
+  * **SRT & RTMP**: Hardware-accelerated decoding (`libmpv` on Windows; in-process `libmpv.2.dylib` + VideoToolbox on macOS with external `mpv` CLI fallback) with auto-reconnect and exact **SRT RTT, retransmission rate (%), and packet loss** telemetry
 * **Local Video Playback**:
   * Watch-folder dropdown selector + drag-and-drop from file explorer
   * Play/Pause, seek bar, loop, **A–B segment loop**, **Auto-Next** playlist advance, and playback speed (`0.5x`–`2.0x`)
 
 ### Layout, UI & Workflow
 * **3 Broadcast Layouts**: `2×2` (4 ch), `3×3` (9 ch), and **`2+5`** (2 large top feeds + 5 small ~16:9 bottom feeds)
-* **Light & Dark Themes** + **Korean / English UI Switcher** + **Live Digital Clock & On-Air Elapsed Timer**
-* **Monitoring & Alerts**:
+* **Light & Dark Themes** + **Korean / English UI Switcher** + **Live Digital Clock, On-Air Timer & Fullscreen Floating HUD**
+* **Monitoring, Alerts & Snapshots**:
   * Detailed stats overlay (`F9`): Codec, Resolution, FPS, Bitrate, Dropped Frames, plus SRT RTT / Retrans % / Packet Loss
-  * **Full-Black Screen Detection**: Automatically logs exact wall-clock start/end timestamps and duration to daily log files
+  * **Full-Black Screen Detection & Snapshots (`F12`)**: Automatically logs exact wall-clock start/end timestamps and duration to daily log files (BT.709 studio-black aware), with instant PNG snapshot capture (`F12`, slot context menu) and optional **auto-snapshot on black screen**
   * **Silence Detection**: Highlights slot border red when audio stays at/below `-60 dB` for 1 second (configurable)
   * Automatic GitHub Releases update notification in the status bar
 * **Per-Slot Controls**:
@@ -62,7 +62,8 @@
 | `Tab` | Maximize targeted (hovered/clicked) slot / restore multiview |
 | `F9` | Toggle detailed stats overlay (Codec/Res/FPS/Bitrate/Drop/SRT) |
 | `F10` | Toggle mouse hover/click lock |
-| `F11` | Toggle true fullscreen mode (hides toolbars & taskbar) |
+| `F11` | Toggle true fullscreen mode (shows floating clock/timer/audio HUD when not in Clean View) |
+| `F12` | Capture PNG snapshot of the multiview grid (or maximized slot) |
 | `M` | Mute all channels |
 | `H` | Toggle Clean View (hide slot headers) |
 | `ESC` | Restore from maximized slot or fullscreen |
@@ -119,11 +120,11 @@ Download the latest release from [GitHub Releases](https://github.com/houndjy/Mu
   * **로컬 영상 파일**: 감시 폴더 드롭다운 선택 + 탐색기 드래그 앤 드롭, 재생/일시정지, 탐색 슬라이더, 반복(Loop), **A–B 구간 반복**, **자동 다음 곡(Auto-Next)**, 배속(`0.5x`~`2.0x`)
 * **레이아웃, 테마, 모니터링 & 알림**
   * **`2×2`** (4채널), **`3×3`** (9채널), **`2+5`** (상단 빅 2개 + 하단 스몰 5개, 7채널)
-  * **Light / Dark 모드** + **한국어 / English UI 전환** + **실시간 디지털 시계 & 클릭형 On-Air 경과 타이머**
+  * **Light / Dark 모드** + **한국어 / English UI 전환** + **실시간 디지털 시계 · 클릭형 On-Air 경과 타이머 · 전체화면 플로팅 HUD**
   * **상세 통계 오버레이(`F9`)**: 코덱 / 해상도 / 프레임레이트(FPS) / 비트레이트 / 드롭 프레임 + SRT RTT·재전송률·패킷 손실
-  * **전체 블랙 감지 및 실제 시간 로그**: 화면 전체 블랙 지속 시 실제 시각(시작/종료/지속시간)을 일별 로그 파일에 자동 기록
+  * **전체 블랙 감지 · 로그 & 스냅샷(`F12`)**: BT.709 스튜디오 블랙까지 감지하여 실제 시각(시작/종료/지속시간)을 일별 로그에 기록, `F12`·슬롯 우클릭 PNG 스냅샷 및 블랙 감지 시 자동 스냅샷 저장 지원
   * **무음 경고**: 1초간 `-60 dB` 이하(설정 가능) 시 슬롯 테두리만 붉게 강조 표시
-  * **마우스 오버/클릭 잠금(`F10`)** 및 **작업표시줄까지 가리는 진정한 전체화면(`F11`)**, GitHub Releases 자동 업데이트 알림
+  * **마우스 오버/클릭 잠금(`F10`)** 및 **진정한 전체화면(`F11`)**, macOS `libmpv.2.dylib` 슬롯 내장 재생, GitHub Releases 자동 업데이트 알림
   * 슬롯 헤더(`CH 1`~`CH 9` 기본)에서 **이름·주소 클릭 인라인 편집**, 뒤로가기(`◀`), 슬롯 절전(`⏸`), 라이브 동기화(`↻`), 드래그 앤 드롭 슬롯 스왑, 프리셋 관리(추가/복제/삭제/JSON 내보내기·불러오기)
 * **오디오 제어 & 외부 연동**
   * 숫자키 `1`~`9`(넘패드 포함) 오디오 솔로, 같은 키 재입력 시 전체 음소거, `Shift + 1~9` 멀티 청취, `Tab` 타겟 슬롯 전체 확대/복귀

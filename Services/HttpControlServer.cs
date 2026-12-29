@@ -1,6 +1,7 @@
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Web;
@@ -12,6 +13,7 @@ public sealed class HttpControlServer : IDisposable
 {
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
+    private readonly SemaphoreSlim _concurrency = new(16, 16);
     private int _port;
     private string _apiKey = string.Empty;
 
@@ -22,7 +24,7 @@ public sealed class HttpControlServer : IDisposable
     public Action<int, bool>? OnSelectAudio; // index 0..8, multi
     public Action? OnMuteAll;
     public Action<LayoutMode>? OnSetLayout;
-    public Action<string>? OnLoadPreset;
+    public Func<string, bool>? OnLoadPreset;
     public Action? OnSyncAll;
 
     public bool Start(int port, string? apiKey = null)
@@ -51,6 +53,7 @@ public sealed class HttpControlServer : IDisposable
         IsRunning = false;
         try { _cts?.Cancel(); } catch { }
         try { _listener?.Stop(); } catch { }
+        try { _cts?.Dispose(); } catch { }
         _listener = null;
         _cts = null;
     }
@@ -62,7 +65,16 @@ public sealed class HttpControlServer : IDisposable
             try
             {
                 var client = await _listener.AcceptTcpClientAsync(ct);
-                _ = Task.Run(() => HandleClientAsync(client), ct);
+                if (!await _concurrency.WaitAsync(0, ct))
+                {
+                    try { client.Dispose(); } catch { }
+                    continue;
+                }
+                _ = Task.Run(async () =>
+                {
+                    try { await HandleClientAsync(client, ct); }
+                    finally { _concurrency.Release(); }
+                }, CancellationToken.None);
             }
             catch
             {
@@ -71,28 +83,45 @@ public sealed class HttpControlServer : IDisposable
         }
     }
 
-    private async Task HandleClientAsync(TcpClient client)
+    private static bool ConstantTimeEquals(string? provided, string expected)
+    {
+        if (string.IsNullOrEmpty(provided)) return false;
+        var a = Encoding.UTF8.GetBytes(provided);
+        var b = Encoding.UTF8.GetBytes(expected);
+        return a.Length == b.Length && CryptographicOperations.FixedTimeEquals(a, b);
+    }
+
+    private async Task HandleClientAsync(TcpClient client, CancellationToken serverCt)
     {
         using (client)
+        using (var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(serverCt))
         {
+            timeoutCts.CancelAfter(2000);
+            var ct = timeoutCts.Token;
             try
             {
-                client.ReceiveTimeout = 2000;
-                client.SendTimeout = 2000;
                 using var stream = client.GetStream();
                 using var reader = new StreamReader(stream, Encoding.UTF8, false, 1024, true);
 
-                var requestLine = await reader.ReadLineAsync();
-                if (string.IsNullOrWhiteSpace(requestLine)) return;
+                var requestLine = await reader.ReadLineAsync(ct);
+                if (string.IsNullOrWhiteSpace(requestLine) || requestLine.Length > 2048) return;
 
-                // Read headers (check optional X-Api-Key and reject browser cross-origin calls)
+                // Read headers (bounded; reject browser cross-origin and cross-site requests)
                 string? headerLine;
                 string? providedKey = null;
-                bool hasBrowserOrigin = false;
-                while (!string.IsNullOrEmpty(headerLine = await reader.ReadLineAsync()))
+                bool hasBrowserCrossSite = false;
+                int headerCount = 0;
+                while (!string.IsNullOrEmpty(headerLine = await reader.ReadLineAsync(ct)))
                 {
+                    if (++headerCount > 48 || headerLine.Length > 4096) return;
                     if (headerLine.StartsWith("Origin:", StringComparison.OrdinalIgnoreCase))
-                        hasBrowserOrigin = true;
+                        hasBrowserCrossSite = true;
+                    else if (headerLine.StartsWith("Sec-Fetch-Site:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var site = headerLine["Sec-Fetch-Site:".Length..].Trim();
+                        if (!site.Equals("none", StringComparison.OrdinalIgnoreCase))
+                            hasBrowserCrossSite = true;
+                    }
                     else if (headerLine.StartsWith("X-Api-Key:", StringComparison.OrdinalIgnoreCase))
                         providedKey = headerLine["X-Api-Key:".Length..].Trim();
                 }
@@ -100,6 +129,7 @@ public sealed class HttpControlServer : IDisposable
                 var parts = requestLine.Split(' ');
                 if (parts.Length < 2) return;
 
+                var method = parts[0].ToUpperInvariant();
                 var rawTarget = parts[1];
                 var qIdx = rawTarget.IndexOf('?');
                 var path = (qIdx >= 0 ? rawTarget[..qIdx] : rawTarget).TrimEnd('/').ToLowerInvariant();
@@ -110,13 +140,13 @@ public sealed class HttpControlServer : IDisposable
                 string statusText = "OK";
                 object responseObj = new { ok = true };
 
-                if (hasBrowserOrigin)
+                if (hasBrowserCrossSite)
                 {
                     statusCode = 403;
                     statusText = "Forbidden";
                     responseObj = new { ok = false, error = "Cross-origin browser requests are blocked" };
                 }
-                else if (!string.IsNullOrEmpty(_apiKey) && !string.Equals(providedKey, _apiKey, StringComparison.Ordinal))
+                else if (!string.IsNullOrEmpty(_apiKey) && !ConstantTimeEquals(providedKey, _apiKey))
                 {
                     statusCode = 401;
                     statusText = "Unauthorized";
@@ -125,6 +155,12 @@ public sealed class HttpControlServer : IDisposable
                 else if (path == "/api/status")
                 {
                     responseObj = OnGetStatus?.Invoke() ?? new { ok = true };
+                }
+                else if (method != "POST")
+                {
+                    statusCode = 405;
+                    statusText = "Method Not Allowed";
+                    responseObj = new { ok = false, error = "Use POST for state-changing endpoints" };
                 }
                 else if (path == "/api/audio/mute")
                 {
@@ -162,22 +198,44 @@ public sealed class HttpControlServer : IDisposable
                 else if (path.StartsWith("/api/layout/"))
                 {
                     var modeStr = path.Split('/').Last();
-                    var mode = modeStr switch
+                    LayoutMode? parsed = modeStr switch
                     {
                         "2x2" => LayoutMode.Grid2x2,
                         "3x3" => LayoutMode.Grid3x3,
                         "2+5" or "2plus5" or "top2bottom5" or "2+4" or "2plus4" or "top2bottom4" => LayoutMode.Top2Bottom5,
-                        _ => LayoutMode.Grid2x2
+                        _ => null
                     };
-                    OnSetLayout?.Invoke(mode);
-                    responseObj = new { ok = true, layout = mode.ToString() };
+                    if (parsed is LayoutMode mode)
+                    {
+                        OnSetLayout?.Invoke(mode);
+                        responseObj = new { ok = true, layout = mode.ToString() };
+                    }
+                    else
+                    {
+                        statusCode = 400;
+                        statusText = "Bad Request";
+                        responseObj = new { ok = false, error = "Layout must be 2x2, 3x3, or 2+5" };
+                    }
                 }
                 else if (path == "/api/preset/load")
                 {
                     var name = query?["name"] ?? "";
-                    if (!string.IsNullOrWhiteSpace(name))
-                        OnLoadPreset?.Invoke(name);
-                    responseObj = new { ok = true, preset = name };
+                    if (string.IsNullOrWhiteSpace(name))
+                    {
+                        statusCode = 400;
+                        statusText = "Bad Request";
+                        responseObj = new { ok = false, error = "Missing preset name" };
+                    }
+                    else if (OnLoadPreset?.Invoke(name) == true)
+                    {
+                        responseObj = new { ok = true, preset = name };
+                    }
+                    else
+                    {
+                        statusCode = 404;
+                        statusText = "Not Found";
+                        responseObj = new { ok = false, error = $"Preset not found: {name}" };
+                    }
                 }
                 else if (path == "/api/sync")
                 {
@@ -197,9 +255,9 @@ public sealed class HttpControlServer : IDisposable
                              $"Content-Length: {bodyBytes.Length}\r\n" +
                              "Connection: close\r\n\r\n";
                 var headerBytes = Encoding.ASCII.GetBytes(header);
-                await stream.WriteAsync(headerBytes);
-                await stream.WriteAsync(bodyBytes);
-                await stream.FlushAsync();
+                await stream.WriteAsync(headerBytes, ct);
+                await stream.WriteAsync(bodyBytes, ct);
+                await stream.FlushAsync(ct);
             }
             catch { }
         }

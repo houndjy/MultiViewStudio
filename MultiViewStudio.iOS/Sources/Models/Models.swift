@@ -64,6 +64,7 @@ enum LayoutMode: String, Codable, CaseIterable, Identifiable {
             case 0: self = .grid2x2
             case 1: self = .grid3x3
             case 2, 3, 5, 6: self = .top2Bottom5
+            case 7: self = .top1Bottom2
             default: self = .grid2x2
             }
             return
@@ -262,15 +263,59 @@ struct AppSettings: Codable, Equatable {
 }
 
 enum UrlSanitizer {
-    private static let regex = try? NSRegularExpression(
-        pattern: "([?&](?:passphrase|streamid|pwd|password|token|secret)=)([^&\\s]+)",
+    private static let queryRegex = try? NSRegularExpression(
+        pattern: "([?&](?:passphrase|streamid|pwd|password|token|access_token|secret|key|apikey|api_key|auth|sig)=)([^&\\s]+)",
+        options: [.caseInsensitive]
+    )
+    private static let authRegex = try? NSRegularExpression(
+        pattern: "(://[^/\\s:@]+:)([^/\\s@]+)(@)",
         options: [.caseInsensitive]
     )
 
     static func sanitize(_ url: String) -> String {
-        guard !url.isEmpty, let regex else { return url }
-        let range = NSRange(url.startIndex..<url.endIndex, in: url)
-        return regex.stringByReplacingMatches(in: url, options: [], range: range, withTemplate: "$1***")
+        guard !url.isEmpty else { return url }
+        var out = url
+        if let queryRegex {
+            let range = NSRange(out.startIndex..<out.endIndex, in: out)
+            out = queryRegex.stringByReplacingMatches(in: out, options: [], range: range, withTemplate: "$1***")
+        }
+        if let authRegex {
+            let range = NSRange(out.startIndex..<out.endIndex, in: out)
+            out = authRegex.stringByReplacingMatches(in: out, options: [], range: range, withTemplate: "$1***$3")
+        }
+        return out
+    }
+}
+
+enum LocalVideoPathHelper {
+    static var localVideosDir: URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+        let dir = docs.appendingPathComponent("LocalVideos", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// Resolves both stable relative paths ("LocalVideos/<file>") and legacy absolute sandbox paths
+    /// so saved local video slots keep working across app updates and 7-day sideload re-installs.
+    static func resolveUrl(for storedPath: String) -> URL? {
+        let trimmed = storedPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("file://"), let u = URL(string: trimmed) {
+            if FileManager.default.fileExists(atPath: u.path) { return u }
+            let fallback = localVideosDir.appendingPathComponent(u.lastPathComponent)
+            return FileManager.default.fileExists(atPath: fallback.path) ? fallback : u
+        }
+        if trimmed.hasPrefix("LocalVideos/") {
+            let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+            return docs.appendingPathComponent(trimmed)
+        }
+        if FileManager.default.fileExists(atPath: trimmed) {
+            return URL(fileURLWithPath: trimmed)
+        }
+        // Fallback when container UUID changed after re-sideload
+        let fileName = URL(fileURLWithPath: trimmed).lastPathComponent
+        let candidate = localVideosDir.appendingPathComponent(fileName)
+        return FileManager.default.fileExists(atPath: candidate.path) ? candidate : URL(fileURLWithPath: trimmed)
     }
 }
 

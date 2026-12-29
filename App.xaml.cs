@@ -22,19 +22,37 @@ public partial class App : Application
 
     private static bool _handlingUnhandledException;
 
+    private static void LogFatalException(string source, Exception? ex)
+    {
+        if (ex == null) return;
+        try
+        {
+            var root = EmbeddedRuntimeExtractor.AppDataRoot;
+            System.IO.Directory.CreateDirectory(root);
+            var logPath = System.IO.Path.Combine(root, "error.log");
+            System.IO.File.AppendAllText(logPath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] [{source}] {ex}\n\n");
+        }
+        catch { }
+    }
+
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
+
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+            LogFatalException("AppDomain", args.ExceptionObject as Exception);
+
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            LogFatalException("TaskScheduler", args.Exception);
+            args.SetObserved();
+        };
 
         DispatcherUnhandledException += (_, args) =>
         {
             args.Handled = true;
-            try
-            {
-                var logPath = System.IO.Path.Combine(EmbeddedRuntimeExtractor.AppDataRoot, "error.log");
-                System.IO.File.AppendAllText(logPath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {args.Exception}\n\n");
-            }
-            catch { }
+            LogFatalException("Dispatcher", args.Exception);
 
             if (_handlingUnhandledException) return;
             _handlingUnhandledException = true;
@@ -65,12 +83,17 @@ public partial class App : Application
             splash.Show();
             await EmbeddedRuntimeExtractor.EnsureWebView2RuntimeAsync(
                 settings.PreferEmbeddedWebView2,
-                status => Dispatcher.Invoke(() => splash.UpdateStatus(status)));
+                status =>
+                {
+                    if (!Dispatcher.HasShutdownStarted && splash.IsLoaded)
+                        Dispatcher.BeginInvoke(() => { try { splash.UpdateStatus(status); } catch { } });
+                });
         }
 
         var mainWindow = new MainWindow();
         MainWindow = mainWindow;
+        ShutdownMode = ShutdownMode.OnMainWindowClose;
         mainWindow.Show();
-        splash?.Close();
+        try { splash?.Close(); } catch { }
     }
 }

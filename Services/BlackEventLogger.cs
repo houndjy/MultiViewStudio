@@ -1,15 +1,31 @@
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading.Channels;
 
 namespace MultiViewStudio.Services;
 
 /// <summary>
 /// Unified daily broadcast event logger (BLACK, SILENCE, DISCONNECT, RECONNECT) with wall-clock timestamps,
-/// sanitized URLs (never logs passphrases), and lightweight BGRA / Win32 HWND luminance sampling.
+/// sanitized URLs (never logs passphrases), non-blocking background log writer, and lightweight BGRA / Win32 HWND luminance sampling.
 /// </summary>
 public static class BlackEventLogger
 {
-    private static readonly object LogLock = new();
+    private static readonly Channel<string> LogChannel = Channel.CreateBounded<string>(new BoundedChannelOptions(512)
+    {
+        FullMode = BoundedChannelFullMode.DropOldest,
+        SingleReader = true
+    });
+
+    static BlackEventLogger()
+    {
+        _ = Task.Run(async () =>
+        {
+            await foreach (var line in LogChannel.Reader.ReadAllAsync())
+            {
+                try { File.AppendAllText(TodayLogFile, line + Environment.NewLine); } catch { }
+            }
+        });
+    }
 
     public static string LogDirectory
     {
@@ -53,14 +69,13 @@ public static class BlackEventLogger
 
     private static void WriteLine(string line)
     {
-        lock (LogLock)
-        {
-            try { File.AppendAllText(TodayLogFile, line + Environment.NewLine); } catch { }
-        }
+        LogChannel.Writer.TryWrite(line);
     }
 
     /// <summary>
     /// Samples a 16x9 grid of pixels from a BGRA32 buffer (~144 pixels, &lt;0.02ms) to check if the frame is solid black.
+    /// Uses studio/TV-range BT.709 black tolerance (avg &lt;= 18 and max &lt;= 28) so limited-range 16-235 black is detected
+    /// without false-triggering on dark scenes containing bright logos or overlays.
     /// </summary>
     public static unsafe bool IsBgraFrameBlack(byte* data, int width, int height, int stride, int dataLen)
     {
@@ -68,6 +83,7 @@ public static class BlackEventLogger
         const int cols = 16;
         const int rows = 9;
         int sumLuma = 0;
+        int maxLuma = 0;
         int count = 0;
 
         for (int r = 1; r <= rows; r++)
@@ -85,11 +101,12 @@ public static class BlackEventLogger
                 // Fast ITU-R BT.709 approximate luma
                 int luma = (rd * 54 + g * 183 + b * 19) >> 8;
                 sumLuma += luma;
+                if (luma > maxLuma) maxLuma = luma;
                 count++;
             }
         }
 
-        return count > 0 && (sumLuma / count) <= 10;
+        return count > 0 && (sumLuma / count) <= 18 && maxLuma <= 28;
     }
 
     [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hWnd);

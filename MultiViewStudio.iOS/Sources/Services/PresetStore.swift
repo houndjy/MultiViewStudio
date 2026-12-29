@@ -124,12 +124,23 @@ final class PresetStore: ObservableObject {
         }
     }
 
+    var isAllSleeping: Bool {
+        let activeIndices = (0..<layout.visibleSlotCount).filter { idx in
+            guard currentPreset.slots.indices.contains(idx) else { return false }
+            let s = currentPreset.slots[idx]
+            return s.kind != .empty && !s.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return !activeIndices.isEmpty && activeIndices.allSatisfy { sleepingSlots.contains($0) }
+    }
+
     func selectPreset(index: Int) {
         guard presets.indices.contains(index) else { return }
         currentPresetIndex = index
         layout = presets[index].layout.normalized
         maximizedSlotIndex = nil
         sleepingSlots.removeAll()
+        let visible = layout.visibleSlotCount
+        activeAudioSlots = activeAudioSlots.filter { $0 < visible }
         saveAll()
         showToast(t("프리셋: \(presets[index].name)", "Preset: \(presets[index].name)"))
     }
@@ -153,6 +164,7 @@ final class PresetStore: ObservableObject {
     }
 
     func toggleAudio(slotIndex: Int, multi: Bool = false) {
+        guard currentPreset.slots.indices.contains(slotIndex) else { return }
         if multi {
             if activeAudioSlots.contains(slotIndex) {
                 activeAudioSlots.remove(slotIndex)
@@ -185,6 +197,30 @@ final class PresetStore: ObservableObject {
         }
     }
 
+    func toggleSleepAll() {
+        if isAllSleeping {
+            sleepingSlots.removeAll()
+            showToast(t("▶ 모든 슬롯 복귀", "▶ All slots resumed"))
+        } else {
+            activeAudioSlots.removeAll()
+            for i in 0..<9 {
+                if currentPreset.slots.indices.contains(i),
+                   currentPreset.slots[i].kind != .empty,
+                   !currentPreset.slots[i].url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    sleepingSlots.insert(i)
+                }
+            }
+            showToast(t("⏸ 모든 슬롯 일괄 절전", "⏸ All slots sleeping"))
+        }
+    }
+
+    func updateSlotUrl(slotIndex: Int, url: String) {
+        guard presets.indices.contains(currentPresetIndex),
+              presets[currentPresetIndex].slots.indices.contains(slotIndex) else { return }
+        presets[currentPresetIndex].slots[slotIndex].url = url
+        saveAll()
+    }
+
     func toggleCrop(slotIndex: Int) {
         guard presets.indices.contains(currentPresetIndex),
               presets[currentPresetIndex].slots.indices.contains(slotIndex) else { return }
@@ -197,8 +233,12 @@ final class PresetStore: ObservableObject {
               presets[currentPresetIndex].slots.indices.contains(config.index) else { return }
         presets[currentPresetIndex].slots[config.index] = config
         sleepingSlots.remove(config.index)
+        if config.kind == .empty {
+            activeAudioSlots.remove(config.index)
+        }
         reloadTokens[config.index] = UUID()
         saveAll()
+        pruneUnusedLocalVideos()
     }
 
     /// Updates slot metadata/playback flags (e.g. local Loop/Speed) without triggering a full stream reload.
@@ -247,19 +287,57 @@ final class PresetStore: ObservableObject {
         saveAll()
     }
 
+    func renameCurrentPreset(to newName: String) {
+        guard presets.indices.contains(currentPresetIndex) else { return }
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if presets.enumerated().contains(where: { $0.offset != currentPresetIndex && $0.element.name.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            showToast(t("이미 같은 이름의 프리셋이 있습니다", "Preset name already exists"))
+            return
+        }
+        presets[currentPresetIndex].name = trimmed
+        saveAll()
+        showToast(t("프리셋 이름 변경됨: \(trimmed)", "Renamed preset: \(trimmed)"))
+    }
+
+    func duplicateCurrentPreset() {
+        addPreset(name: "\(currentPreset.name) (복사본)")
+        showToast(t("프리셋 복제됨: \(currentPreset.name)", "Duplicated preset: \(currentPreset.name)"))
+    }
+
     func deleteCurrentPreset() {
         guard presets.count > 1, presets.indices.contains(currentPresetIndex) else { return }
         presets.remove(at: currentPresetIndex)
         currentPresetIndex = max(0, currentPresetIndex - 1)
         layout = presets[currentPresetIndex].layout.normalized
+        maximizedSlotIndex = nil
+        sleepingSlots.removeAll()
+        activeAudioSlots = activeAudioSlots.filter { $0 < layout.visibleSlotCount }
         saveAll()
+        pruneUnusedLocalVideos()
+    }
+
+    func pruneUnusedLocalVideos() {
+        let dir = LocalVideoPathHelper.localVideosDir
+        guard let existing = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
+        let referenced = Set(
+            presets.flatMap { $0.slots }
+                .filter { $0.kind == .local && !$0.url.isEmpty }
+                .map { URL(fileURLWithPath: $0.url).lastPathComponent }
+        )
+        for file in existing where !referenced.contains(file.lastPathComponent) {
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 
     /// Imports either a single exported Desktop PresetProfile JSON or an array of PresetProfiles.
     func importDesktopPresetJson(from url: URL) -> Bool {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url) else { return false }
+        guard let data = try? Data(contentsOf: url) else {
+            showToast(t("⚠ JSON 파일을 읽을 수 없습니다", "⚠ Failed to read JSON file"))
+            return false
+        }
 
         let decoder = JSONDecoder()
         if var single = try? decoder.decode(PresetProfile.self, from: data) {
@@ -269,6 +347,9 @@ final class PresetStore: ObservableObject {
             presets.append(single)
             currentPresetIndex = presets.count - 1
             layout = single.layout
+            maximizedSlotIndex = nil
+            sleepingSlots.removeAll()
+            activeAudioSlots = activeAudioSlots.filter { $0 < layout.visibleSlotCount }
             saveAll()
             showToast(t("프리셋 가져오기 완료: \(single.name)", "Imported preset: \(single.name)"))
             return true
@@ -282,23 +363,31 @@ final class PresetStore: ObservableObject {
             presets.append(contentsOf: list)
             currentPresetIndex = presets.count - list.count
             layout = presets[currentPresetIndex].layout
+            maximizedSlotIndex = nil
+            sleepingSlots.removeAll()
+            activeAudioSlots = activeAudioSlots.filter { $0 < layout.visibleSlotCount }
             saveAll()
             showToast(t("프리셋 \(list.count)개 가져오기 완료", "Imported \(list.count) presets"))
             return true
         }
+        showToast(t("⚠ 올바른 프리셋 JSON 형식이 아닙니다", "⚠ Invalid preset JSON format"))
         return false
     }
 
     func exportCurrentPresetJson() -> URL? {
         var safe = currentPreset
-        // Strip passphrases before exporting shareable JSON
+        // Strip passphrases and sanitize URL credentials before exporting shareable JSON
         for i in safe.slots.indices {
             safe.slots[i].srtPassphrase = ""
+            safe.slots[i].url = UrlSanitizer.sanitize(safe.slots[i].url)
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted]
         guard let data = try? encoder.encode(safe) else { return nil }
-        let safeFileName = safe.name.replacingOccurrences(of: "/", with: "_") + ".json"
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_ ()"))
+        let cleaned = safe.name.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }
+        let baseName = String(cleaned).trimmingCharacters(in: .whitespacesAndNewlines)
+        let safeFileName = (baseName.isEmpty ? "preset" : baseName) + ".json"
         let outUrl = FileManager.default.temporaryDirectory.appendingPathComponent(safeFileName)
         do {
             try data.write(to: outUrl, options: .atomic)

@@ -34,6 +34,7 @@ public class AppSettings
     public bool EnableFreezeAlert { get; set; } = true;
     public bool EnableBlackAlert { get; set; } = true;
     public double BlackAlertDurationSec { get; set; } = 3.0;
+    public bool AutoSnapshotOnBlack { get; set; } = false;
     public bool ShowVuMeters { get; set; } = true;
 
     // External Control API (Stream Deck / Companion) - disabled by default for security
@@ -44,4 +45,15 @@ public class AppSettings
     // Web Session Security
     public bool UseInPrivateWebMode { get; set; } = false;
     public bool ClearWebSessionOnExit { get; set; } = false;
+
+    public void Normalize()
+    {
+        Language = string.Equals(Language, "en", StringComparison.OrdinalIgnoreCase) ? "en" : "ko";
+        AutoReconnectSeconds = Math.Clamp(AutoReconnectSeconds, 0, 120);
+        SilenceAlertThresholdDb = Math.Clamp(SilenceAlertThresholdDb, -90, 0);
+        SilenceAlertDurationSec = Math.Clamp(SilenceAlertDurationSec, 1, 60);
+        BlackAlertDurationSec = Math.Clamp(BlackAlertDurationSec, 1.0, 30.0);
+        HttpApiPort = HttpApiPort is >= 1024 and <= 65535 ? HttpApiPort : 8090;
+        if (string.IsNullOrWhiteSpace(HardwareDecoder)) HardwareDecoder = "auto-safe";
+    }
 }

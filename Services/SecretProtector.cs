@@ -44,19 +44,24 @@ public static partial class SecretProtector
     [DllImport("kernel32.dll")]
     private static extern IntPtr LocalFree(IntPtr hMem);
 
-    [GeneratedRegex(@"([?&](?:passphrase|streamid|pwd|password|token|secret)=)([^&\s]+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"([?&](?:passphrase|streamid|pwd|password|token|access_token|secret|key|apikey|api_key|auth|sig)=)([^&\s]+)", RegexOptions.IgnoreCase)]
     private static partial Regex SensitiveQueryRegex();
+
+    [GeneratedRegex(@"(://[^/\s:@]+:)([^/\s@]+)(@)", RegexOptions.IgnoreCase)]
+    private static partial Regex AuthorityCredentialRegex();
 
     public static bool IsProtected(string? value) =>
         !string.IsNullOrEmpty(value) && value.StartsWith(Prefix, StringComparison.Ordinal);
 
     /// <summary>
-    /// Masks sensitive query parameters (passphrase, streamid, token, etc.) before writing to logs, UI overlays, or exceptions.
+    /// Masks sensitive query parameters (passphrase, streamid, token, key, etc.) and authority credentials
+    /// before writing to logs, UI overlays, or exceptions.
     /// </summary>
     public static string SanitizeUrlForLogs(string? url)
     {
         if (string.IsNullOrWhiteSpace(url)) return string.Empty;
-        return SensitiveQueryRegex().Replace(url, "$1***");
+        var s = SensitiveQueryRegex().Replace(url, "$1***");
+        return AuthorityCredentialRegex().Replace(s, "$1***$3");
     }
 
     public static string Protect(string? plain)
@@ -86,17 +91,25 @@ public static partial class SecretProtector
             if (outBlob.pbData != IntPtr.Zero) LocalFree(outBlob.pbData);
         }
 
-        return plain;
+        // Never silently return plaintext on DPAPI failure
+        return string.Empty;
     }
 
     /// <summary>
-    /// Unprotects a DPAPI-protected value directly into a transient UTF-8 byte array.
+    /// Unprotects a DPAPI-protected value directly into a transient UTF-8 byte array,
+    /// distinguishing decryption failure (e.g. preset moved across PCs/users) from an empty passphrase.
     /// Caller MUST call CryptographicOperations.ZeroMemory on the returned array as soon as possible.
     /// </summary>
-    public static byte[] UnprotectToUtf8Bytes(string? value)
+    public static bool TryUnprotectToUtf8Bytes(string? value, out byte[] bytes, out bool decryptFailed)
     {
-        if (string.IsNullOrEmpty(value)) return Array.Empty<byte>();
-        if (!IsProtected(value)) return Encoding.UTF8.GetBytes(value);
+        bytes = Array.Empty<byte>();
+        decryptFailed = false;
+        if (string.IsNullOrEmpty(value)) return true;
+        if (!IsProtected(value))
+        {
+            bytes = Encoding.UTF8.GetBytes(value);
+            return true;
+        }
 
         byte[]? inBytes = null;
         var inBlob = default(DATA_BLOB);
@@ -112,7 +125,8 @@ public static partial class SecretProtector
             {
                 var outBytes = new byte[outBlob.cbData];
                 Marshal.Copy(outBlob.pbData, outBytes, 0, outBlob.cbData);
-                return outBytes;
+                bytes = outBytes;
+                return true;
             }
         }
         catch { }
@@ -123,7 +137,14 @@ public static partial class SecretProtector
             ZeroAndLocalFree(outBlob.pbData, outBlob.cbData);
         }
 
-        return Array.Empty<byte>();
+        decryptFailed = true;
+        return false;
+    }
+
+    public static byte[] UnprotectToUtf8Bytes(string? value)
+    {
+        TryUnprotectToUtf8Bytes(value, out var bytes, out _);
+        return bytes;
     }
 
     public static string Unprotect(string? value)

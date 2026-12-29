@@ -170,6 +170,11 @@ public static class NdiRuntime
             }
             catch { }
 
+            if (_libHandle != IntPtr.Zero)
+            {
+                try { NativeLibrary.Free(_libHandle); } catch { }
+                _libHandle = IntPtr.Zero;
+            }
             return false;
         }
     }
@@ -193,14 +198,23 @@ public static class NdiRuntime
 
         try
         {
-            FindWaitForSources?.Invoke(finder, (uint)Math.Clamp(waitMs, 200, 3000));
-            IntPtr ptr = FindGetCurrentSources(finder, out uint count);
-            int sz = Marshal.SizeOf<NDIlib_source_t>();
-            for (int i = 0; i < count; i++)
+            var deadline = Environment.TickCount64 + Math.Clamp(waitMs, 200, 3000);
+            while (Environment.TickCount64 < deadline)
             {
-                var src = Marshal.PtrToStructure<NDIlib_source_t>(ptr + i * sz);
-                var name = Marshal.PtrToStringUTF8(src.p_ndi_name);
-                if (!string.IsNullOrWhiteSpace(name)) list.Add(name);
+                uint rem = (uint)Math.Max(50, deadline - Environment.TickCount64);
+                if (FindWaitForSources == null || !FindWaitForSources(finder, Math.Min(rem, 350)))
+                    break;
+            }
+            IntPtr ptr = FindGetCurrentSources(finder, out uint count);
+            if (ptr != IntPtr.Zero && count > 0)
+            {
+                int sz = Marshal.SizeOf<NDIlib_source_t>();
+                for (int i = 0; i < count; i++)
+                {
+                    var src = Marshal.PtrToStructure<NDIlib_source_t>(ptr + i * sz);
+                    var name = Marshal.PtrToStringUTF8(src.p_ndi_name);
+                    if (!string.IsNullOrWhiteSpace(name)) list.Add(name);
+                }
             }
         }
         catch { }
@@ -220,14 +234,18 @@ public sealed class NdiVideoEngine : IDisposable
     private Task? _worker;
     private WriteableBitmap? _bitmap;
 
+    private readonly object _audioLock = new();
+    private MMDevice? _audioDevice;
     private WasapiOut? _wasapiOut;
     private BufferedWaveProvider? _audioBuffer;
+    private byte[] _audioScratch = Array.Empty<byte>();
     private int _sampleRate;
     private string? _audioDeviceId;
 
     private volatile bool _audioEnabled;
     private volatile float _gainFactor = 1.0f;
     private volatile bool _disposed;
+    private int _sessionId;
 
     public double PeakLeftDb { get; private set; } = -60;
     public double PeakRightDb { get; private set; } = -60;
@@ -246,10 +264,13 @@ public sealed class NdiVideoEngine : IDisposable
     {
         _audioEnabled = enabled;
         _gainFactor = Math.Clamp(gainPercent, 0, 200) / 100f;
-        if (_audioDeviceId != wasapiDeviceId)
+        lock (_audioLock)
         {
-            _audioDeviceId = wasapiDeviceId;
-            ResetAudio();
+            if (_audioDeviceId != wasapiDeviceId || !enabled)
+            {
+                _audioDeviceId = wasapiDeviceId;
+                ResetAudioLocked();
+            }
         }
     }
 
@@ -267,14 +288,16 @@ public sealed class NdiVideoEngine : IDisposable
             return;
         }
 
-        _audioDeviceId = wasapiDeviceId;
+        int session = Interlocked.Increment(ref _sessionId);
+        lock (_audioLock) { _audioDeviceId = wasapiDeviceId; }
         _cts = new CancellationTokenSource();
         var ct = _cts.Token;
-        _worker = Task.Run(() => ReceiveLoop(ndiSourceName.Trim(), lowBandwidth, ct), ct);
+        _worker = Task.Run(() => ReceiveLoop(ndiSourceName.Trim(), lowBandwidth, session, ct), ct);
     }
 
     public void Stop()
     {
+        Interlocked.Increment(ref _sessionId);
         try { _cts?.Cancel(); } catch { }
         try { _worker?.Wait(500); } catch { }
         _cts?.Dispose();
@@ -284,10 +307,10 @@ public sealed class NdiVideoEngine : IDisposable
         IsCurrentFrameBlack = false;
         PeakLeftDb = -60;
         PeakRightDb = -60;
-        ResetAudio();
+        lock (_audioLock) { ResetAudioLocked(); }
     }
 
-    private void ReceiveLoop(string sourceName, bool lowBandwidth, CancellationToken ct)
+    private void ReceiveLoop(string sourceName, bool lowBandwidth, int session, CancellationToken ct)
     {
         IntPtr namePtr = IntPtr.Zero;
         IntPtr recvNamePtr = IntPtr.Zero;
@@ -324,51 +347,66 @@ public sealed class NdiVideoEngine : IDisposable
             var lastStatUtc = DateTime.UtcNow;
             var lastAnyFrameUtc = DateTime.MinValue;
             long framesInWindow = 0;
-            long bytesInWindow = 0;
 
             while (!ct.IsCancellationRequested)
             {
                 int type = NdiRuntime.RecvCaptureV3!(recv, ref vFrame, ref aFrame, IntPtr.Zero, 40);
-                if (type == 1 && vFrame.p_data != IntPtr.Zero && vFrame.xres > 0 && vFrame.yres > 0)
+                if (type == 1)
                 {
-                    IsConnected = true;
-                    lastAnyFrameUtc = DateTime.UtcNow;
-                    ReceivedVideoFrames++;
-                    framesInWindow++;
-                    int stride = vFrame.line_stride_in_bytes > 0 ? vFrame.line_stride_in_bytes : vFrame.xres * 4;
-                    bytesInWindow += (long)stride * vFrame.yres;
-
-                    RenderVideo(vFrame, stride);
-
-                    var now = DateTime.UtcNow;
-                    if ((now - lastStatUtc).TotalMilliseconds >= 1000)
+                    try
                     {
-                        double sec = Math.Max(0.1, (now - lastStatUtc).TotalSeconds);
-                        double fps = vFrame.frame_rate_D > 0 ? (double)vFrame.frame_rate_N / vFrame.frame_rate_D : framesInWindow / sec;
-                        long dropped = 0;
-                        if (NdiRuntime.RecvGetPerformance != null)
+                        if (vFrame.p_data != IntPtr.Zero && vFrame.xres > 0 && vFrame.yres > 0)
                         {
-                            NdiRuntime.RecvGetPerformance(recv, out _, out var dropPerf);
-                            dropped = dropPerf.video_frames;
-                        }
-                        string modeTag = lowBandwidth ? "NDI-Preview" : "NDI-HQ";
-                        StatsText = $"{modeTag} | {vFrame.xres}x{vFrame.yres} | {fps:F1}fps | Drop {dropped}";
-                        framesInWindow = 0;
-                        bytesInWindow = 0;
-                        lastStatUtc = now;
-                    }
+                            IsConnected = true;
+                            lastAnyFrameUtc = DateTime.UtcNow;
+                            ReceivedVideoFrames++;
+                            framesInWindow++;
+                            int stride = vFrame.line_stride_in_bytes > 0 ? vFrame.line_stride_in_bytes : vFrame.xres * 4;
 
-                    NdiRuntime.RecvFreeVideoV2!(recv, ref vFrame);
+                            RenderVideo(vFrame, stride, session);
+
+                            var now = DateTime.UtcNow;
+                            if ((now - lastStatUtc).TotalMilliseconds >= 1000)
+                            {
+                                double sec = Math.Max(0.1, (now - lastStatUtc).TotalSeconds);
+                                double fps = vFrame.frame_rate_D > 0 ? (double)vFrame.frame_rate_N / vFrame.frame_rate_D : framesInWindow / sec;
+                                long dropped = 0;
+                                if (NdiRuntime.RecvGetPerformance != null)
+                                {
+                                    NdiRuntime.RecvGetPerformance(recv, out _, out var dropPerf);
+                                    dropped = dropPerf.video_frames;
+                                }
+                                string modeTag = lowBandwidth ? "NDI-Preview" : "NDI-HQ";
+                                StatsText = $"{modeTag} | {vFrame.xres}x{vFrame.yres} | {fps:F1}fps | Drop {dropped}";
+                                framesInWindow = 0;
+                                lastStatUtc = now;
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        NdiRuntime.RecvFreeVideoV2!(recv, ref vFrame);
+                    }
                 }
-                else if (type == 2 && aFrame.p_data != IntPtr.Zero && aFrame.no_samples > 0)
+                else if (type == 2)
                 {
-                    lastAnyFrameUtc = DateTime.UtcNow;
-                    ProcessAudio(aFrame);
-                    NdiRuntime.RecvFreeAudioV3!(recv, ref aFrame);
+                    try
+                    {
+                        if (aFrame.p_data != IntPtr.Zero && aFrame.no_samples > 0)
+                        {
+                            lastAnyFrameUtc = DateTime.UtcNow;
+                            ProcessAudio(aFrame, ct);
+                        }
+                    }
+                    finally
+                    {
+                        NdiRuntime.RecvFreeAudioV3!(recv, ref aFrame);
+                    }
                 }
                 else if (IsConnected && lastAnyFrameUtc != DateTime.MinValue && (DateTime.UtcNow - lastAnyFrameUtc).TotalSeconds > 4.0)
                 {
                     IsConnected = false;
+                    IsCurrentFrameBlack = false;
                     PeakLeftDb = -60;
                     PeakRightDb = -60;
                     StatsText = "NDI 신호 끊김 — 재연결 대기";
@@ -386,14 +424,18 @@ public sealed class NdiVideoEngine : IDisposable
             if (namePtr != IntPtr.Zero) Marshal.FreeHGlobal(namePtr);
             if (recvNamePtr != IntPtr.Zero) Marshal.FreeHGlobal(recvNamePtr);
             IsConnected = false;
+            IsCurrentFrameBlack = false;
+            PeakLeftDb = -60;
+            PeakRightDb = -60;
         }
     }
 
-    private unsafe void RenderVideo(NdiRuntime.NDIlib_video_frame_v2_t frame, int srcStride)
+    private unsafe void RenderVideo(NdiRuntime.NDIlib_video_frame_v2_t frame, int srcStride, int session)
     {
         int w = frame.xres, h = frame.yres;
-        int len = srcStride * h;
-        if (len <= 0) return;
+        long lenLong = (long)srcStride * h;
+        if (w <= 0 || h <= 0 || srcStride < w * 4 || lenLong <= 0 || lenLong > int.MaxValue) return;
+        int len = (int)lenLong;
 
         if (BlackDetectionEnabled)
             IsCurrentFrameBlack = BlackEventLogger.IsBgraFrameBlack((byte*)frame.p_data, w, h, srcStride, len);
@@ -407,50 +449,73 @@ public sealed class NdiVideoEngine : IDisposable
             if (nowTick - _lastRenderTick < (1000 / maxFps)) return;
             _lastRenderTick = nowTick;
         }
+        if (_targetImage.Dispatcher.HasShutdownStarted) return;
         if (Interlocked.CompareExchange(ref _renderInFlight, 1, 0) != 0) return;
 
-        var copy = ArrayPool<byte>.Shared.Rent(len);
-        Marshal.Copy(frame.p_data, copy, 0, len);
-
-        _targetImage.Dispatcher.BeginInvoke(() =>
+        byte[]? copy = null;
+        try
         {
-            try
+            copy = ArrayPool<byte>.Shared.Rent(len);
+            Marshal.Copy(frame.p_data, copy, 0, len);
+
+            var op = _targetImage.Dispatcher.BeginInvoke(() =>
             {
-                if (_disposed) return;
-                if (_bitmap == null || _bitmap.PixelWidth != w || _bitmap.PixelHeight != h)
-                {
-                    _bitmap = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgra32, null);
-                    _targetImage.Source = _bitmap;
-                }
-                _bitmap.Lock();
                 try
                 {
-                    int dstStride = _bitmap.BackBufferStride;
-                    int rowBytes = Math.Min(srcStride, dstStride);
-                    byte* dst = (byte*)_bitmap.BackBuffer;
-                    fixed (byte* src = copy)
+                    if (_disposed || Volatile.Read(ref _sessionId) != session) return;
+                    if (_bitmap == null || _bitmap.PixelWidth != w || _bitmap.PixelHeight != h)
                     {
-                        for (int y = 0; y < h; y++)
-                            Buffer.MemoryCopy(src + y * srcStride, dst + y * dstStride, dstStride, rowBytes);
+                        // Use Bgr32 so NDI BGRX frames with X=0x00 render opaque instead of transparent black
+                        _bitmap = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgr32, null);
                     }
-                    _bitmap.AddDirtyRect(new Int32Rect(0, 0, w, h));
+                    if (!ReferenceEquals(_targetImage.Source, _bitmap))
+                        _targetImage.Source = _bitmap;
+
+                    _bitmap.Lock();
+                    try
+                    {
+                        int dstStride = _bitmap.BackBufferStride;
+                        int rowBytes = Math.Min(srcStride, dstStride);
+                        byte* dst = (byte*)_bitmap.BackBuffer;
+                        fixed (byte* src = copy)
+                        {
+                            for (int y = 0; y < h; y++)
+                                Buffer.MemoryCopy(src + y * srcStride, dst + y * dstStride, dstStride, rowBytes);
+                        }
+                        _bitmap.AddDirtyRect(new Int32Rect(0, 0, w, h));
+                    }
+                    finally { _bitmap.Unlock(); }
                 }
-                finally { _bitmap.Unlock(); }
-            }
-            finally
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(copy);
+                    Interlocked.Exchange(ref _renderInFlight, 0);
+                }
+            });
+            op.Aborted += (_, _) =>
             {
                 ArrayPool<byte>.Shared.Return(copy);
                 Interlocked.Exchange(ref _renderInFlight, 0);
-            }
-        });
+            };
+        }
+        catch
+        {
+            if (copy != null) ArrayPool<byte>.Shared.Return(copy);
+            Interlocked.Exchange(ref _renderInFlight, 0);
+        }
     }
 
-    private unsafe void ProcessAudio(NdiRuntime.NDIlib_audio_frame_v3_t frame)
+    private const int FourCcFltp = 'F' | ('L' << 8) | ('T' << 16) | ('p' << 24);
+
+    private unsafe void ProcessAudio(NdiRuntime.NDIlib_audio_frame_v3_t frame, CancellationToken ct)
     {
+        if (frame.FourCC != 0 && frame.FourCC != FourCcFltp) return;
         int ch = Math.Max(1, frame.no_channels);
         int samples = frame.no_samples;
         int sr = frame.sample_rate > 0 ? frame.sample_rate : 48000;
-        int chStrideBytes = frame.channel_stride_in_bytes > 0 ? frame.channel_stride_in_bytes : samples * sizeof(float);
+        int minStride = samples * sizeof(float);
+        int chStrideBytes = frame.channel_stride_in_bytes > 0 ? frame.channel_stride_in_bytes : minStride;
+        if (samples <= 0 || chStrideBytes < minStride) return;
 
         byte* basePtr = (byte*)frame.p_data;
         float* ch0 = (float*)basePtr;
@@ -468,13 +533,14 @@ public sealed class NdiVideoEngine : IDisposable
         PeakLeftDb = maxL > 0.00001f ? Math.Max(-60, 20 * Math.Log10(maxL)) : -60;
         PeakRightDb = maxR > 0.00001f ? Math.Max(-60, 20 * Math.Log10(maxR)) : -60;
 
-        if (!_audioEnabled) return;
-        EnsureAudio(sr);
-        if (_audioBuffer == null) return;
+        if (!_audioEnabled || ct.IsCancellationRequested) return;
 
-        var outBytes = new byte[samples * 2 * sizeof(float)];
+        int outLen = samples * 2 * sizeof(float);
+        if (_audioScratch.Length < outLen)
+            _audioScratch = new byte[outLen];
+
         float gain = _gainFactor;
-        fixed (byte* p = outBytes)
+        fixed (byte* p = _audioScratch)
         {
             float* dst = (float*)p;
             for (int i = 0; i < samples; i++)
@@ -483,17 +549,24 @@ public sealed class NdiVideoEngine : IDisposable
                 dst[i * 2 + 1] = Math.Clamp(ch1[i] * gain, -1f, 1f);
             }
         }
-        _audioBuffer.AddSamples(outBytes, 0, outBytes.Length);
+
+        lock (_audioLock)
+        {
+            if (!_audioEnabled || ct.IsCancellationRequested) return;
+            EnsureAudioLocked(sr);
+            _audioBuffer?.AddSamples(_audioScratch, 0, outLen);
+        }
     }
 
-    private void EnsureAudio(int sr)
+    private void EnsureAudioLocked(int sr)
     {
         if (_wasapiOut != null && _sampleRate == sr) return;
-        ResetAudio();
+        ResetAudioLocked();
         try
         {
             var dev = AudioDeviceService.ResolveDevice(_audioDeviceId);
             if (dev == null) return;
+            _audioDevice = dev;
             _audioBuffer = new BufferedWaveProvider(WaveFormat.CreateIeeeFloatWaveFormat(sr, 2))
             {
                 DiscardOnBufferOverflow = true,
@@ -504,15 +577,17 @@ public sealed class NdiVideoEngine : IDisposable
             _wasapiOut.Play();
             _sampleRate = sr;
         }
-        catch { ResetAudio(); }
+        catch { ResetAudioLocked(); }
     }
 
-    private void ResetAudio()
+    private void ResetAudioLocked()
     {
         try { _wasapiOut?.Stop(); } catch { }
         try { _wasapiOut?.Dispose(); } catch { }
+        try { _audioDevice?.Dispose(); } catch { }
         _wasapiOut = null;
         _audioBuffer = null;
+        _audioDevice = null;
     }
 
     public void Dispose()

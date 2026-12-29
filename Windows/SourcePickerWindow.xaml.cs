@@ -43,7 +43,9 @@ public partial class SourcePickerWindow : Window
             : ResultConfig.LocalWatchFolder;
         LocalFileInput.Text = ResultConfig.Kind == SourceKind.Local ? ResultConfig.Url : "";
         LocalLoopCheck.IsChecked = ResultConfig.LocalLoop;
-        LocalAutoNextCheck.IsChecked = ResultConfig.LocalAutoNext;
+        LocalAutoNextCheck.IsChecked = !ResultConfig.LocalLoop && ResultConfig.LocalAutoNext;
+        LocalLoopCheck.Checked += (_, _) => LocalAutoNextCheck.IsChecked = false;
+        LocalAutoNextCheck.Checked += (_, _) => LocalLoopCheck.IsChecked = false;
 
         if (L10n.IsEn)
         {
@@ -87,28 +89,37 @@ public partial class SourcePickerWindow : Window
                 break;
         }
 
-        RefreshOmtList();
-        RefreshNdiList();
+        _ = RefreshOmtListAsync();
+        _ = RefreshNdiListAsync();
     }
 
-    private void RefreshNdiList()
+    private async Task RefreshNdiListAsync()
     {
         NdiSourceList.Items.Clear();
-        if (!Engines.NdiRuntime.IsAvailable)
+        NdiSourceList.Items.Add(L10n.T("(LAN NDI 소스 스캔 중...)", "(Scanning LAN NDI sources...)"));
+        var (available, sources) = await Task.Run(() =>
+        {
+            bool avail = Engines.NdiRuntime.IsAvailable;
+            var list = avail ? Engines.NdiRuntime.DiscoverSources(900) : new List<string>();
+            return (avail, list);
+        });
+
+        if (!IsLoaded && !IsVisible) return;
+        NdiSourceList.Items.Clear();
+        if (!available)
         {
             NdiStatusLabel.Text = L10n.T("NDI Runtime 미감지 (설치 또는 DLL 배치 필요)", "NDI Runtime not found (install NDI Runtime or place DLL)");
-            NdiSourceList.Items.Add("(NDI Runtime이 설치되어 있지 않습니다 — ndi.video에서 무료 NDI Runtime 설치 시 자동 인식)");
+            NdiSourceList.Items.Add(L10n.T("(NDI Runtime이 설치되어 있지 않습니다 — ndi.video에서 무료 NDI Runtime 설치 시 자동 인식)", "(NDI Runtime not installed — install from ndi.video for auto-discovery)"));
             return;
         }
         NdiStatusLabel.Text = L10n.T("LAN NDI 자동 탐색 (런타임 감지됨 ✓)", "LAN NDI Discovery (Runtime Detected ✓)");
-        var sources = Engines.NdiRuntime.DiscoverSources(900);
         if (sources.Count == 0)
-            NdiSourceList.Items.Add("(LAN에서 탐색된 NDI 소스가 없습니다 — 송출 PC 확인 후 다시 스캔)");
+            NdiSourceList.Items.Add(L10n.T("(LAN에서 탐색된 NDI 소스가 없습니다 — 송출 PC 확인 후 다시 스캔)", "(No LAN NDI sources found — check sender and rescan)"));
         else
             foreach (var s in sources) NdiSourceList.Items.Add(s);
     }
 
-    private void RescanNdi_Click(object sender, RoutedEventArgs e) => RefreshNdiList();
+    private void RescanNdi_Click(object sender, RoutedEventArgs e) => _ = RefreshNdiListAsync();
 
     private void NdiSourceList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -118,13 +129,16 @@ public partial class SourcePickerWindow : Window
         }
     }
 
-    private void RefreshOmtList()
+    private async Task RefreshOmtListAsync()
     {
         OmtSourceList.Items.Clear();
-        var sources = OmtDiscoveryService.DiscoverSources();
+        OmtSourceList.Items.Add(L10n.T("(LAN OMT 소스 스캔 중...)", "(Scanning LAN OMT sources...)"));
+        var sources = await Task.Run(OmtDiscoveryService.DiscoverSources);
+        if (!IsLoaded && !IsVisible) return;
+        OmtSourceList.Items.Clear();
         if (sources.Count == 0)
         {
-            OmtSourceList.Items.Add("(LAN에서 탐색된 OMT 소스가 없습니다 — 송출 PC가 켜져 있는지 확인하거나 아래에 직접 입력)");
+            OmtSourceList.Items.Add(L10n.T("(LAN에서 탐색된 OMT 소스가 없습니다 — 송출 PC가 켜져 있는지 확인하거나 아래에 직접 입력)", "(No LAN OMT sources found — verify sender or enter URI manually)"));
         }
         else
         {
@@ -132,7 +146,7 @@ public partial class SourcePickerWindow : Window
         }
     }
 
-    private void RescanOmt_Click(object sender, RoutedEventArgs e) => RefreshOmtList();
+    private void RescanOmt_Click(object sender, RoutedEventArgs e) => _ = RefreshOmtListAsync();
 
     private void OmtSourceList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -247,7 +261,7 @@ public partial class SourcePickerWindow : Window
             {
                 ResultConfig.Kind = SourceKind.Srt;
                 ResultConfig.PlatformLabel = "SRT";
-                ResultConfig.SrtLatencyMs = int.TryParse(SrtLatencyInput.Text, out int lat) ? lat : 120;
+                ResultConfig.SrtLatencyMs = int.TryParse(SrtLatencyInput.Text, out int lat) ? Math.Clamp(lat, 20, 8000) : 120;
                 ResultConfig.SrtStreamId = SrtStreamIdInput.Text.Trim();
                 // Immediately protect passphrase with DPAPI before keeping in memory
                 var rawPass = SrtPassphraseInput.Text.Trim();
@@ -271,7 +285,7 @@ public partial class SourcePickerWindow : Window
             ResultConfig.LocalWatchFolder = LocalFolderInput.Text.Trim();
             ResultConfig.Url = LocalFileInput.Text.Trim();
             ResultConfig.LocalLoop = LocalLoopCheck.IsChecked == true;
-            ResultConfig.LocalAutoNext = LocalAutoNextCheck.IsChecked == true;
+            ResultConfig.LocalAutoNext = !ResultConfig.LocalLoop && LocalAutoNextCheck.IsChecked == true;
         }
 
         DialogResult = true;

@@ -15,9 +15,10 @@
       <RowDefinition Height="Auto" />
     </Grid.RowDefinitions>
 
-    <!-- ================= TOP TOOLBAR ================= -->
+    <!-- ================= TOP TOOLBAR (horizontally scrollable on narrow/high-DPI screens so buttons never clip) ================= -->
     <Border x:Name="TopToolbar" Grid.Row="0" Background="{DynamicResource TopbarBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="0,0,0,1" Padding="8,6">
-      <Grid>
+      <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+      <Grid MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=ScrollViewer}}">
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="Auto" />
           <ColumnDefinition Width="*" />
@@ -31,7 +32,7 @@
           </Border>
           <TextBlock Text="MultiView" FontSize="12.5" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,5,0" />
           <Border Background="{DynamicResource InputBgBrush}" BorderBrush="{DynamicResource BorderBrushTheme}" BorderThickness="1" CornerRadius="4" Padding="4,1" Margin="0,0,7,0" VerticalAlignment="Center">
-            <TextBlock x:Name="VersionBadgeText" Text="v1.0.12" FontFamily="Consolas" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" />
+            <TextBlock x:Name="VersionBadgeText" Text="v1.0.13" FontFamily="Consolas" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextMutedBrush}" />
           </Border>
 
           <Border Width="1" Height="20" Background="{DynamicResource BorderBrushTheme}" Margin="0,0,8,0" />
@@ -79,6 +80,7 @@
           <Button x:Name="BtnFullscreen" Content="⛶ 전체" Style="{StaticResource MvButtonStyle}" Padding="7,3" Margin="0,0,3,0" ToolTip="전체화면 모드 (F11)" Click="ToggleFullscreen_Click" />
           <Button x:Name="BtnSyncAll" Content="동기화" Style="{StaticResource MvButtonStyle}" Padding="7,3" Margin="0,0,3,0" ToolTip="모든 라이브 스트림 최신 시점으로 동기화" Click="SyncAll_Click" />
           <Button x:Name="BtnSleepAll" Content="⏸ 절전" Style="{StaticResource MvButtonStyle}" Padding="7,3" Margin="0,0,3,0" ToolTip="모든 슬롯 일괄 절전 / 일괄 복귀 (CPU·GPU·트래픽 절약)" Click="ToggleSleepAll_Click" />
+          <Button x:Name="BtnSnapshot" Content="📷" Style="{StaticResource MvButtonStyle}" Padding="7,3" Margin="0,0,3,0" ToolTip="멀티뷰 스냅샷 캡처 (F12)" Click="Snapshot_Click" />
           <Button x:Name="BtnNewWin" Content="+ 창" Style="{StaticResource MvButtonStyle}" Padding="7,3" Margin="0,0,3,0" ToolTip="보조 모니터용 새 멀티뷰 창 열기" Click="NewWindow_Click" />
           <Button x:Name="BtnPin" Content="📌" Style="{StaticResource MvButtonStyle}" Padding="7,3" Margin="0,0,3,0" ToolTip="항상 위에 고정" Click="TogglePin_Click" />
 
@@ -86,6 +88,7 @@
           <Button x:Name="BtnSettings" Content="⚙ 설정" Style="{StaticResource MvButtonStyle}" FontWeight="SemiBold" Padding="7,3" Click="OpenSettings_Click" />
         </StackPanel>
       </Grid>
+      </ScrollViewer>
     </Border>
 
     <!-- ================= MAIN MULTIVIEW GRID ================= -->
@@ -96,9 +99,9 @@
       <DockPanel>
         <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
           <Ellipse Width="8" Height="8" Fill="{DynamicResource AudioActiveBrush}" Margin="0,0,6,0" VerticalAlignment="Center" />
-          <TextBlock Text="출력: " FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
+          <TextBlock x:Name="LblStatusAudio" Text="출력: " FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
           <TextBlock x:Name="StatusAudioDevice" Text="시스템 기본 출력 장치" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,12,0" VerticalAlignment="Center" />
-          <TextBlock Text="전역 단축키: " FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
+          <TextBlock x:Name="LblStatusHotkey" Text="전역 단축키: " FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
           <TextBlock x:Name="StatusHotkey" Text="ON (Alt+1~9)" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" Margin="0,0,12,0" VerticalAlignment="Center" />
           <TextBlock Text="API: " FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
           <TextBlock x:Name="StatusApi" Text="HTTP :8090" FontSize="11" Foreground="{DynamicResource AudioActiveBrush}" Margin="0,0,14,0" VerticalAlignment="Center" />

@@ -1,9 +1,12 @@
-name: Build & Release (Windows + macOS)
+name: Build & Release (Windows + macOS + iOS)
 
 on:
   push:
     tags:
       - 'v*'
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -33,7 +36,8 @@ jobs:
           # 1. Open Media Transport (Winx64)
           $omtRel = Invoke-RestMethod -Uri "https://api.github.com/repos/openmediatransport/libomtnet/releases/latest" -Headers $headers
           $omtAsset = $omtRel.assets | Where-Object { $_.name -match "\.zip$" } | Select-Object -First 1
-          curl.exe -L -o "_dl/omt.zip" $omtAsset.browser_download_url
+          if (-not $omtAsset) { throw "Failed to locate OMT release zip asset." }
+          curl.exe -fsSL -o "_dl/omt.zip" $omtAsset.browser_download_url
           Expand-Archive "_dl/omt.zip" -DestinationPath "_dl/omt" -Force
           Copy-Item "_dl/omt/Libraries/Winx64/*.dll" "NativeLibs/" -Force
 
@@ -41,15 +45,24 @@ jobs:
           $mpvRel = Invoke-RestMethod -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest" -Headers $headers
           $mpvAsset = $mpvRel.assets | Where-Object { $_.name -match "^mpv-dev-x86_64-[0-9].*\.7z$" } | Select-Object -First 1
           if (-not $mpvAsset) { $mpvAsset = $mpvRel.assets | Where-Object { $_.name -match "mpv-dev-x86_64.*\.7z$" } | Select-Object -First 1 }
-          curl.exe -L -o "_dl/mpv.7z" $mpvAsset.browser_download_url
+          if (-not $mpvAsset) { throw "Failed to locate libmpv x86_64 7z asset." }
+          curl.exe -fsSL -o "_dl/mpv.7z" $mpvAsset.browser_download_url
           New-Item -ItemType Directory -Force -Path "_dl/mpv" | Out-Null
           7z x "_dl/mpv.7z" -o"_dl/mpv" -y | Out-Null
-          Get-ChildItem "_dl/mpv" -Recurse -Filter "libmpv-2.dll" | Select-Object -First 1 | Copy-Item -Destination "NativeLibs/libmpv-2.dll" -Force
+          $mpvDll = Get-ChildItem "_dl/mpv" -Recurse -Filter "libmpv-2.dll" | Select-Object -First 1
+          if (-not $mpvDll) { throw "libmpv-2.dll not found inside mpv archive." }
+          Copy-Item $mpvDll.FullName -Destination "NativeLibs/libmpv-2.dll" -Force
 
-          # 3. WebView2 Fixed Version Runtime (x64 CAB)
+          # 3. WebView2 Fixed Version Runtime (x64 CAB) + magic header validation
           $wv2Rel = Invoke-RestMethod -Uri "https://api.github.com/repos/ciderapp/WebView2-Archives/releases/latest" -Headers $headers
           $wv2Asset = $wv2Rel.assets | Where-Object { $_.name -match "FixedVersionRuntime.*x64\.cab$" } | Select-Object -First 1
-          curl.exe -L -o "NativeLibs/WebView2FixedRuntime.cab" $wv2Asset.browser_download_url
+          if (-not $wv2Asset) { throw "Failed to locate WebView2 FixedVersionRuntime x64 CAB asset." }
+          curl.exe -fsSL -o "NativeLibs/WebView2FixedRuntime.cab" $wv2Asset.browser_download_url
+          $cabLen = (Get-Item "NativeLibs/WebView2FixedRuntime.cab").Length
+          $cabSig = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes("NativeLibs/WebView2FixedRuntime.cab")[0..3])
+          if ($cabLen -lt 50MB -or $cabSig -ne "MSCF") {
+            throw "WebView2FixedRuntime.cab validation failed (size=$cabLen, magic=$cabSig)"
+          }
 
           # 4. Haivision libsrt (in-process libsrt.dll + MSYS2 UCRT64 runtime DLLs)
           New-Item -ItemType Directory -Force -Path "NativeLibs/srt-bin", "_dl/msys_srt" | Out-Null
@@ -138,8 +151,31 @@ jobs:
           rm -rf "$APP"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
           cp -R out_mac_${{ matrix.rid }}/* "$APP/Contents/MacOS/"
-          if [ -f Assets/app.png ]; then cp Assets/app.png "$APP/Contents/Resources/app.png"; fi
-          cat > "$APP/Contents/Info.plist" << 'EOF'
+
+          # Derive bundle version dynamically from git tag or csproj <Version>
+          if [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            APP_VER="${GITHUB_REF_NAME#v}"
+          else
+            APP_VER=$(python3 -c "import xml.etree.ElementTree as ET; print(ET.parse('MultiViewStudio.Mac/MultiViewStudio.Mac.csproj').find('.//Version').text)")
+          fi
+
+          # Generate proper macOS AppIcon.icns so Finder & Dock display the custom icon
+          ICON_KEY=""
+          if [ -f Assets/app.png ]; then
+            cp Assets/app.png "$APP/Contents/Resources/app.png"
+            ICONSET="_dl/AppIcon.iconset"
+            rm -rf "$ICONSET"
+            mkdir -p "$ICONSET"
+            for sz in 16 32 128 256 512; do
+              sips -z $sz $sz Assets/app.png --out "$ICONSET/icon_${sz}x${sz}.png" >/dev/null
+              dbl=$((sz * 2))
+              sips -z $dbl $dbl Assets/app.png --out "$ICONSET/icon_${sz}x${sz}@2x.png" >/dev/null
+            done
+            iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+            ICON_KEY="<key>CFBundleIconFile</key><string>AppIcon</string>"
+          fi
+
+          cat > "$APP/Contents/Info.plist" << EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
@@ -147,10 +183,11 @@ jobs:
             <key>CFBundleName</key><string>MultiView Studio</string>
             <key>CFBundleDisplayName</key><string>MultiView Studio</string>
             <key>CFBundleIdentifier</key><string>com.multiviewstudio.mac</string>
-            <key>CFBundleVersion</key><string>1.0.12</string>
-            <key>CFBundleShortVersionString</key><string>1.0.12</string>
+            <key>CFBundleVersion</key><string>${APP_VER}</string>
+            <key>CFBundleShortVersionString</key><string>${APP_VER}</string>
             <key>CFBundleExecutable</key><string>MultiViewStudio</string>
             <key>CFBundlePackageType</key><string>APPL</string>
+            ${ICON_KEY}
             <key>LSMinimumSystemVersion</key><string>12.0</string>
             <key>NSHighResolutionCapable</key><true/>
             <key>NSLocalNetworkUsageDescription</key><string>LAN 내 OMT 영상 소스를 자동 탐색하기 위해 로컬 네트워크 접근이 필요합니다.</string>
@@ -160,7 +197,11 @@ jobs:
           EOF
           chmod +x "$APP/Contents/MacOS/MultiViewStudio"
           chmod +x "$APP/Contents/MacOS/"*.dylib || true
-          codesign --force --deep --sign - "$APP"
+          # Sign nested dylibs explicitly before signing the app bundle (avoid deprecated --deep)
+          for dylib in "$APP/Contents/MacOS/"*.dylib; do
+            [ -f "$dylib" ] && codesign --force --sign - "$dylib"
+          done
+          codesign --force --sign - "$APP"
           ditto -c -k --sequesterRsrc --keepParent "$APP" "MultiViewStudio-macOS-${{ matrix.label }}.zip"
 
       - name: Upload macOS Artifact (${{ matrix.label }})
@@ -189,6 +230,10 @@ jobs:
             cp -R "$XCFW" MultiViewStudio.iOS/Frameworks/MobileVLCKit.xcframework
           else
             FW=$(find _dl_vlc -maxdepth 4 -name "MobileVLCKit.framework" | head -n 1)
+            if [ -z "$FW" ]; then
+              echo "ERROR: MobileVLCKit.framework not found in downloaded archive" >&2
+              exit 1
+            fi
             xcodebuild -create-xcframework -framework "$FW" -output MultiViewStudio.iOS/Frameworks/MobileVLCKit.xcframework
           fi
           ls -la MultiViewStudio.iOS/Frameworks/MobileVLCKit.xcframework

@@ -41,9 +41,14 @@ public sealed class MacMainWindow : Window
     private readonly Button _muteBtn;
     private readonly Button _syncBtn;
     private readonly Button _sleepAllBtn;
+    private readonly Button _snapBtn;
     private readonly Button _newWinBtn;
     private readonly Border _audioPill;
     private readonly TextBlock _audioText;
+    private readonly Border _fsHudBar;
+    private readonly TextBlock _fsHudClock;
+    private readonly TextBlock _fsHudTimer;
+    private readonly TextBlock _fsHudAudio;
     private readonly Button _themeBtn;
     private readonly Button _hoverLockBtn;
     private readonly Button _statsBtn;
@@ -68,7 +73,7 @@ public sealed class MacMainWindow : Window
         get
         {
             var v = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
-            return v != null ? $"v{v.Major}.{v.Minor}.{v.Build}" : "v1.0.12";
+            return v != null ? $"v{v.Major}.{v.Minor}.{v.Build}" : "v1.0.13";
         }
     }
 
@@ -98,10 +103,17 @@ public sealed class MacMainWindow : Window
             ctrl.AudioToggleRequested += OnAudioToggle;
             ctrl.SourceConfigRequested += OnSourceConfig;
             ctrl.MaximizeToggleRequested += OnMaximizeToggle;
-            ctrl.NameChanged += (_, _) => { UpdateAudioPill(); if (!_isSecondary) SaveAll(); };
-            ctrl.UrlChanged += (_, _) => { if (!_isSecondary) SaveAll(); };
-            ctrl.ConfigChanged += () => { if (!_isSecondary) SaveAll(); };
+            ctrl.NameChanged += (_, _) => { UpdateAudioPill(); SaveAll(); };
+            ctrl.UrlChanged += (_, _) => SaveAll();
+            ctrl.ConfigChanged += SaveAll;
             ctrl.SlotTargeted += idx => _targetedIdx = idx;
+            ctrl.SleepStateChanged += (idx, sleeping) =>
+            {
+                if (sleeping && _activeAudio.Remove(idx)) UpdateAudioPill();
+                if (!sleeping && _allSleeping) { _allSleeping = false; UpdateToolbarVisuals(); }
+            };
+            ctrl.SlotCleared += idx => { if (_activeAudio.Remove(idx)) UpdateAudioPill(); };
+            ctrl.SnapshotCaptured += (idx, path) => ShowToast(T($"📷 CH {idx + 1} 스냅샷 저장: {Path.GetFileName(path)}", $"📷 CH {idx + 1} snapshot: {Path.GetFileName(path)}"));
             _slots[i] = ctrl;
         }
 
@@ -159,6 +171,9 @@ public sealed class MacMainWindow : Window
         _sleepAllBtn = new Button { Content = "⏸ 절전", Padding = new Thickness(7, 4) };
         ToolTip.SetTip(_sleepAllBtn, "모든 슬롯 일괄 절전 / 복귀");
         _sleepAllBtn.Click += (_, _) => ToggleSleepAll();
+        _snapBtn = new Button { Content = "📷", Padding = new Thickness(7, 4) };
+        ToolTip.SetTip(_snapBtn, "멀티뷰 스냅샷 캡처 (F12)");
+        _snapBtn.Click += (_, _) => CaptureGridSnapshot();
         _newWinBtn = new Button { Content = "+ 창", Padding = new Thickness(7, 4) };
         _newWinBtn.Click += (_, _) => new MacMainWindow(isSecondary: true).Show();
         _pinBtn = new Button { Content = "📌", Padding = new Thickness(7, 4) };
@@ -258,7 +273,7 @@ public sealed class MacMainWindow : Window
             Orientation = Orientation.Horizontal,
             Spacing = 3,
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { _audioPill, _muteBtn, _hoverLockBtn, _statsBtn, _cleanBtn, _fullBtn, _syncBtn, _sleepAllBtn, _newWinBtn, _pinBtn, _themeBtn, _settingsBtn }
+            Children = { _audioPill, _muteBtn, _hoverLockBtn, _statsBtn, _cleanBtn, _fullBtn, _syncBtn, _sleepAllBtn, _snapBtn, _newWinBtn, _pinBtn, _themeBtn, _settingsBtn }
         };
 
         var topGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
@@ -285,11 +300,33 @@ public sealed class MacMainWindow : Window
         footDock.Children.Add(_statusPerf);
         _footerBar = new Border { Padding = new Thickness(10, 5), BorderThickness = new Thickness(0, 1, 0, 0), BorderBrush = Brush.Parse("#334155"), Child = footDock };
 
-        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto") };
+        // Fullscreen floating mini HUD (Clock + On-Air Timer + Audio Tally) — hidden in Clean View
+        _fsHudClock = new TextBlock { Text = DateTime.Now.ToString("HH:mm:ss"), FontFamily = new FontFamily("Menlo, Consolas, monospace"), FontSize = 12, FontWeight = FontWeight.Bold, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center };
+        _fsHudTimer = new TextBlock { Text = "⏱ 00:00:00", FontFamily = new FontFamily("Menlo, Consolas, monospace"), FontSize = 12, FontWeight = FontWeight.SemiBold, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center };
+        _fsHudAudio = new TextBlock { Text = "🔇 음소거", FontSize = 11.5, FontWeight = FontWeight.SemiBold, Foreground = Brush.Parse("#22C55E"), VerticalAlignment = VerticalAlignment.Center };
+        _fsHudBar = new Border
+        {
+            IsVisible = false,
+            Background = Brush.Parse("#CC0D121D"),
+            BorderBrush = Brush.Parse("#334155"),
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Padding = new Thickness(12, 4),
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Spacing = 12,
+                Children = { new TextBlock { Text = "🕒", Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center }, _fsHudClock, _fsHudTimer, _fsHudAudio }
+            }
+        };
+
+        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto") };
         Grid.SetRow(_topToolbar, 0);
-        Grid.SetRow(_gridContainer, 1);
-        Grid.SetRow(_footerBar, 2);
+        Grid.SetRow(_fsHudBar, 1);
+        Grid.SetRow(_gridContainer, 2);
+        Grid.SetRow(_footerBar, 3);
         root.Children.Add(_topToolbar);
+        root.Children.Add(_fsHudBar);
         root.Children.Add(_gridContainer);
         root.Children.Add(_footerBar);
         Content = root;
@@ -311,17 +348,19 @@ public sealed class MacMainWindow : Window
             {
                 _lastClockStr = cStr;
                 _clockText.Text = cStr;
+                _fsHudClock.Text = cStr;
             }
             if (_onAirTimerRunning)
             {
                 var now = DateTime.UtcNow;
                 _onAirElapsed += now - _onAirLastTickUtc;
                 _onAirLastTickUtc = now;
-                var tStr = $"⏱ {_onAirElapsed:hh\\:mm\\:ss}";
+                var tStr = $"⏱ {(int)_onAirElapsed.TotalHours:D2}:{_onAirElapsed.Minutes:D2}:{_onAirElapsed.Seconds:D2}";
                 if (tStr != _lastTimerStr)
                 {
                     _lastTimerStr = tStr;
                     _timerText.Text = tStr;
+                    _fsHudTimer.Text = tStr;
                 }
             }
         };
@@ -345,8 +384,9 @@ public sealed class MacMainWindow : Window
             _clockTimer.Stop();
             _perfTimer.Stop();
             _httpServer.Dispose();
+            _sysMon.Dispose();
             foreach (var s in _slots) s.Dispose();
-            if (!_isSecondary) SaveAll();
+            SaveAll();
         };
     }
 
@@ -360,18 +400,29 @@ public sealed class MacMainWindow : Window
 
     private void StartHttpApi()
     {
-        _httpServer.OnGetStatus = () => new { preset = _currentPreset.Name, layout = _layout.ToString(), activeAudio = _activeAudio.Select(i => i + 1).ToArray() };
+        _httpServer.OnGetStatusAsync = () => Dispatcher.UIThread.InvokeAsync<object>(() => new
+        {
+            preset = _currentPreset.Name,
+            layout = _layout.ToString(),
+            activeAudio = _activeAudio.OrderBy(i => i).Select(i => i + 1).ToArray()
+        }).GetTask();
         _httpServer.OnSelectAudio = (idx, multi) => Dispatcher.UIThread.Post(() => OnAudioToggle(idx, multi));
         _httpServer.OnMuteAll = () => Dispatcher.UIThread.Post(MuteAll);
         _httpServer.OnSetLayout = m => Dispatcher.UIThread.Post(() => SetLayout(m));
-        _httpServer.OnLoadPreset = name => Dispatcher.UIThread.Post(() =>
+        _httpServer.OnLoadPreset = name =>
         {
-            var found = _presets.FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-            if (found != null) SelectPreset(found, refreshComboItems: true);
-        });
+            var tcs = new TaskCompletionSource<bool>();
+            Dispatcher.UIThread.Post(() =>
+            {
+                var found = _presets.FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+                if (found != null) { SelectPreset(found, refreshComboItems: true); tcs.TrySetResult(true); }
+                else tcs.TrySetResult(false);
+            });
+            return tcs.Task.Wait(1000) && tcs.Task.Result;
+        };
         _httpServer.OnSyncAll = () => Dispatcher.UIThread.Post(SyncAll);
         bool ok = _httpServer.Start(_settings.HttpApiPort, _settings.HttpApiKey);
-        _statusApi.Text = ok ? $"API: HTTP :{_settings.HttpApiPort}" : "API: OFF";
+        _statusApi.Text = ok ? $"API: HTTP :{_settings.HttpApiPort}" : "API: PORT ERR";
     }
 
     private void BindPresets()
@@ -478,10 +529,20 @@ public sealed class MacMainWindow : Window
     {
         _allSleeping = !_allSleeping;
         if (_allSleeping) _activeAudio.Clear();
+        RefreshSlotFlags();
         for (int i = 0; i < 9; i++) _slots[i].SetSleeping(_allSleeping);
         UpdateToolbarVisuals();
         UpdateAudioPill();
         ShowToast(_allSleeping ? T("⏸ 모든 슬롯 일괄 절전", "⏸ All slots sleeping") : T("▶ 모든 슬롯 복귀", "▶ All slots resumed"));
+    }
+
+    private void CaptureGridSnapshot()
+    {
+        string tag = _maximizedIdx is int m ? $"CH{m + 1}_{_currentPreset.Slots[m].Name}" : _layout.ToString();
+        var path = MacSnapshotService.CaptureControlToPng(_gridContainer, tag);
+        ShowToast(!string.IsNullOrEmpty(path)
+            ? T($"📷 스냅샷 저장됨: {Path.GetFileName(path)}", $"📷 Snapshot saved: {Path.GetFileName(path)}")
+            : T("⚠ 스냅샷 캡처 실패", "⚠ Snapshot capture failed"));
     }
 
     private void OnAudioToggle(int idx, bool multi)
@@ -513,6 +574,7 @@ public sealed class MacMainWindow : Window
     {
         _maximizedIdx = _maximizedIdx == idx ? null : idx;
         RebuildGrid();
+        UpdateToolbarVisuals();
     }
 
     private string T(string ko, string en) => string.Equals(_settings.Language, "en", StringComparison.OrdinalIgnoreCase) ? en : ko;
@@ -561,6 +623,9 @@ public sealed class MacMainWindow : Window
         _currentPreset.EnsureNineSlots();
         _layout = NormalizeLayout(p.Layout);
         _maximizedIdx = null;
+        _allSleeping = false;
+        int visible = GetVisibleCount(_layout);
+        _activeAudio.RemoveWhere(i => i >= visible);
         if (refreshComboItems)
         {
             BindPresets();
@@ -576,7 +641,7 @@ public sealed class MacMainWindow : Window
         UpdateToolbarVisuals();
         UpdateAudioPill();
         SaveAll();
-        ShowToast($"프리셋 불러오기: {_currentPreset.Name}");
+        ShowToast(T($"프리셋 불러오기: {_currentPreset.Name}", $"Loaded preset: {_currentPreset.Name}"));
     }
     private void MuteAll() { _activeAudio.Clear(); RefreshSlotFlags(); UpdateAudioPill(); }
     private void SyncAll() { foreach (var s in _slots) s.SyncOrReload(); ShowToast("모든 라이브 스트림 동기화 실행"); }
@@ -588,7 +653,7 @@ public sealed class MacMainWindow : Window
 
     private async Task OpenSettingsAsync()
     {
-        var dlg = new MacSettingsDialog(_settings, _currentPreset);
+        var dlg = new MacSettingsDialog(_settings, _currentPreset, _presets.Count > 1);
         var ok = await dlg.ShowDialog<bool>(this);
         if (ok)
         {
@@ -608,7 +673,18 @@ public sealed class MacMainWindow : Window
                         _currentPreset.Slots[i].OmtPreviewQuality = _settings.PreferOmtPreviewStream;
                 }
             }
-            if (dlg.ImportedPreset != null)
+            if (!string.IsNullOrWhiteSpace(dlg.RenamedCurrentPreset) &&
+                !_presets.Any(p => !ReferenceEquals(p, _currentPreset) && p.Name.Equals(dlg.RenamedCurrentPreset, StringComparison.OrdinalIgnoreCase)))
+            {
+                _currentPreset.Name = dlg.RenamedCurrentPreset;
+                BindPresets();
+            }
+            if (dlg.DeleteCurrentPresetRequested && _presets.Count > 1)
+            {
+                _presets.Remove(_currentPreset);
+                SelectPreset(_presets[0], refreshComboItems: true);
+            }
+            else if (dlg.ImportedPreset != null)
             {
                 _presets.Add(dlg.ImportedPreset);
                 SelectPreset(dlg.ImportedPreset, refreshComboItems: true);
@@ -634,6 +710,7 @@ public sealed class MacMainWindow : Window
             SetAccentState(kv.Value, _maximizedIdx == null && _layout == kv.Key);
 
         _clockPanel.IsVisible = _settings.ShowClock;
+        _fsHudBar.IsVisible = _isFullscreen && _settings.ShowClock && !_settings.CleanView;
         SetAccentState(_timerBtn, _onAirTimerRunning);
         SetAccentState(_statsBtn, _settings.ShowStatsOverlay);
         SetAccentState(_cleanBtn, _settings.CleanView);
@@ -652,22 +729,29 @@ public sealed class MacMainWindow : Window
         {
             _audioText.Text = T("🔇 전체 음소거", "🔇 All Muted");
             _audioPill.BorderBrush = Brush.Parse("#475569");
+            _fsHudAudio.Text = _audioText.Text;
+            _fsHudAudio.Foreground = Brush.Parse("#94A3B8");
         }
         else if (_activeAudio.Count == 1)
         {
             int idx = _activeAudio.First();
             _audioText.Text = $"🔊 CH {idx + 1}: {_currentPreset.Slots[idx].Name}";
             _audioPill.BorderBrush = Brush.Parse("#22C55E");
+            _fsHudAudio.Text = _audioText.Text;
+            _fsHudAudio.Foreground = Brush.Parse("#22C55E");
         }
         else
         {
-            _audioText.Text = $"🔊 멀티: CH {string.Join(", ", _activeAudio.OrderBy(x => x).Select(x => x + 1))}";
+            _audioText.Text = T($"🔊 멀티: CH {string.Join(", ", _activeAudio.OrderBy(x => x).Select(x => x + 1))}", $"🔊 Multi: CH {string.Join(", ", _activeAudio.OrderBy(x => x).Select(x => x + 1))}");
             _audioPill.BorderBrush = Brush.Parse("#22C55E");
+            _fsHudAudio.Text = _audioText.Text;
+            _fsHudAudio.Foreground = Brush.Parse("#22C55E");
         }
     }
 
     private void SaveAll()
     {
+        if (_isSecondary) return;
         _settings.LastLayout = _layout;
         _settings.LastPresetName = _currentPreset.Name;
         _currentPreset.Layout = _layout;
@@ -739,6 +823,7 @@ public sealed class MacMainWindow : Window
         if (e.Key == Key.F9) { ToggleStats(); e.Handled = true; return; }
         if (e.Key == Key.F10) { ToggleHoverLock(); e.Handled = true; return; }
         if (e.Key == Key.F11) { ToggleFullscreen(); e.Handled = true; return; }
+        if (e.Key == Key.F12) { CaptureGridSnapshot(); e.Handled = true; return; }
         if (e.Key == Key.Escape)
         {
             if (_maximizedIdx != null) { _maximizedIdx = null; RebuildGrid(); UpdateToolbarVisuals(); e.Handled = true; return; }

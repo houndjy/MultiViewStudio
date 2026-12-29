@@ -35,17 +35,18 @@
               MouseLeftButtonUp="Header_MouseLeftButtonUp"
               MouseMove="Header_MouseMove">
         <Border.ContextMenu>
-          <ContextMenu>
-            <MenuItem Header="🔊 오디오 솔로" Click="CtxSolo_Click" />
-            <MenuItem Header="🎧 동시 청취 토글" Click="CtxMulti_Click" />
+          <ContextMenu Opened="HeaderContextMenu_Opened">
+            <MenuItem x:Name="CtxSoloItem" Header="🔊 오디오 솔로" Click="CtxSolo_Click" />
+            <MenuItem x:Name="CtxMultiItem" Header="🎧 동시 청취 토글" Click="CtxMulti_Click" />
             <Separator />
-            <MenuItem Header="↻ 동기화 / 새로고침" Click="CtxSync_Click" />
-            <MenuItem Header="⏸ 절전 / 재개" Click="CtxSleep_Click" />
-            <MenuItem Header="⛶ 확대 / 복귀" Click="CtxMax_Click" />
+            <MenuItem x:Name="CtxSyncItem" Header="↻ 동기화 / 새로고침" Click="CtxSync_Click" />
+            <MenuItem x:Name="CtxSleepItem" Header="⏸ 절전 / 재개" Click="CtxSleep_Click" />
+            <MenuItem x:Name="CtxMaxItem" Header="⛶ 확대 / 복귀" Click="CtxMax_Click" />
+            <MenuItem x:Name="CtxSnapshotItem" Header="📷 슬롯 스냅샷 저장" Click="CtxSnapshot_Click" />
             <Separator />
-            <MenuItem Header="⚙ 소스 설정..." Click="CtxConfig_Click" />
-            <MenuItem Header="📋 주소 복사" Click="CtxCopyUrl_Click" />
-            <MenuItem Header="🗑 슬롯 비우기" Click="CtxClearSlot_Click" />
+            <MenuItem x:Name="CtxConfigItem" Header="⚙ 소스 설정..." Click="CtxConfig_Click" />
+            <MenuItem x:Name="CtxCopyUrlItem" Header="📋 주소 복사" Click="CtxCopyUrl_Click" />
+            <MenuItem x:Name="CtxClearSlotItem" Header="🗑 슬롯 비우기" Click="CtxClearSlot_Click" />
           </ContextMenu>
         </Border.ContextMenu>
         <DockPanel LastChildFill="True">
@@ -237,8 +238,11 @@
                        VerticalAlignment="Center" Margin="6,0,0,0" />
             <Slider x:Name="LocalSeekSlider" Minimum="0" Maximum="100" Value="0"
                     VerticalAlignment="Center"
+                    Thumb.DragStarted="LocalSeekSlider_ThumbDragStart"
+                    Thumb.DragCompleted="LocalSeekSlider_ThumbDragEnd"
                     PreviewMouseLeftButtonDown="LocalSeekSlider_DragStart"
-                    PreviewMouseLeftButtonUp="LocalSeekSlider_DragEnd" />
+                    PreviewMouseLeftButtonUp="LocalSeekSlider_DragEnd"
+                    LostMouseCapture="LocalSeekSlider_LostCapture" />
           </DockPanel>
         </StackPanel>
       </Border>

@@ -19,7 +19,10 @@ public static class AudioDeviceService
             var devices = enumerator.EnumerateAudioEndPoints(DataFlow.Render, DeviceState.Active);
             foreach (var dev in devices)
             {
-                list.Add(new AudioOutputDeviceInfo(dev.ID, dev.FriendlyName));
+                using (dev)
+                {
+                    list.Add(new AudioOutputDeviceInfo(dev.ID, dev.FriendlyName));
+                }
             }
         }
         catch { }

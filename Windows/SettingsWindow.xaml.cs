@@ -39,6 +39,7 @@ public partial class SettingsWindow : Window
             EnableFreezeAlert = current.EnableFreezeAlert,
             EnableBlackAlert = current.EnableBlackAlert,
             BlackAlertDurationSec = current.BlackAlertDurationSec,
+            AutoSnapshotOnBlack = current.AutoSnapshotOnBlack,
             ShowVuMeters = current.ShowVuMeters,
             EnableHttpApi = current.EnableHttpApi,
             HttpApiPort = current.HttpApiPort,
@@ -78,6 +79,7 @@ public partial class SettingsWindow : Window
         BlackSecInput.Text = Math.Clamp(Settings.BlackAlertDurationSec, 1.0, 30.0).ToString("0.#");
         FreezeAlertCheck.IsChecked = Settings.EnableFreezeAlert;
         BlackAlertCheck.IsChecked = Settings.EnableBlackAlert;
+        AutoSnapshotBlackCheck.IsChecked = Settings.AutoSnapshotOnBlack;
         ShowVuCheck.IsChecked = Settings.ShowVuMeters;
 
         HttpApiCheck.IsChecked = Settings.EnableHttpApi;
@@ -92,6 +94,10 @@ public partial class SettingsWindow : Window
             TabAudio.Header = "Audio & Hotkeys";
             TabPerf.Header = "Performance & Decode";
             TabAlerts.Header = "Stability & Alerts";
+            TabExternal.Header = "API & Web Sessions";
+            AutoSnapshotBlackCheck.Content = "Auto-save PNG snapshot on Black Screen (Manual: F12)";
+            BtnOpenSnapshots.Content = "Snapshots Folder";
+            BtnOpenLogs.Content = "Logs Folder";
         }
 
         // One-line runtime/engine readiness check
@@ -116,9 +122,22 @@ public partial class SettingsWindow : Window
         catch { }
     }
 
+    private void OpenSnapshots_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = SnapshotService.SnapshotRootDirectory,
+                UseShellExecute = true
+            });
+        }
+        catch { }
+    }
+
     private void OpenLoginWindow_Click(object sender, RoutedEventArgs e)
     {
-        var win = new WebLoginWindow(Settings.PreferEmbeddedWebView2) { Owner = this };
+        var win = new WebLoginWindow(Settings.PreferEmbeddedWebView2, InPrivateCheck.IsChecked == true) { Owner = this };
         win.Show();
     }
 
@@ -159,12 +178,13 @@ public partial class SettingsWindow : Window
         Settings.PreferNdiLowBandwidth = NdiLowBwPrefCheck.IsChecked == true;
         Settings.PreferEmbeddedWebView2 = PreferEmbeddedWv2Check.IsChecked == true;
 
-        Settings.AutoReconnectSeconds = int.TryParse(ReconnectSecInput.Text, out int rc) ? Math.Max(0, rc) : 3;
-        Settings.SilenceAlertThresholdDb = int.TryParse(SilenceDbInput.Text, out int db) ? db : -60;
-        Settings.SilenceAlertDurationSec = int.TryParse(SilenceSecInput.Text, out int ssec) ? Math.Max(1, ssec) : 1;
+        Settings.AutoReconnectSeconds = int.TryParse(ReconnectSecInput.Text, out int rc) ? Math.Clamp(rc, 0, 120) : 3;
+        Settings.SilenceAlertThresholdDb = int.TryParse(SilenceDbInput.Text, out int db) ? Math.Clamp(db, -90, 0) : -60;
+        Settings.SilenceAlertDurationSec = int.TryParse(SilenceSecInput.Text, out int ssec) ? Math.Clamp(ssec, 1, 60) : 1;
         Settings.BlackAlertDurationSec = double.TryParse(BlackSecInput.Text, out double bsec) ? Math.Clamp(bsec, 1.0, 30.0) : 3.0;
         Settings.EnableFreezeAlert = FreezeAlertCheck.IsChecked == true;
         Settings.EnableBlackAlert = BlackAlertCheck.IsChecked == true;
+        Settings.AutoSnapshotOnBlack = AutoSnapshotBlackCheck.IsChecked == true;
         Settings.ShowVuMeters = ShowVuCheck.IsChecked == true;
 
         Settings.EnableHttpApi = HttpApiCheck.IsChecked == true;
@@ -172,6 +192,7 @@ public partial class SettingsWindow : Window
         Settings.HttpApiKey = HttpApiKeyInput.Text.Trim();
         Settings.UseInPrivateWebMode = InPrivateCheck.IsChecked == true;
         Settings.ClearWebSessionOnExit = ClearOnExitCheck.IsChecked == true;
+        Settings.Normalize();
 
         DialogResult = true;
     }

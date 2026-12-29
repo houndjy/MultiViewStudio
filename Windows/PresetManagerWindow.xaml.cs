@@ -49,12 +49,23 @@ public partial class PresetManagerWindow : Window
         RefreshList(p);
     }
 
+    private string MakeUniqueName(string baseName, PresetProfile? exclude = null)
+    {
+        var trimmed = string.IsNullOrWhiteSpace(baseName) ? $"프리셋 {_presets.Count + 1}" : baseName.Trim();
+        if (!_presets.Any(p => !ReferenceEquals(p, exclude) && p.Name.Equals(trimmed, StringComparison.OrdinalIgnoreCase)))
+            return trimmed;
+        int n = 2;
+        while (_presets.Any(p => !ReferenceEquals(p, exclude) && p.Name.Equals($"{trimmed} ({n})", StringComparison.OrdinalIgnoreCase)))
+            n++;
+        return $"{trimmed} ({n})";
+    }
+
     private void Duplicate_Click(object sender, RoutedEventArgs e)
     {
         if (PresetList.SelectedItem is not PresetProfile src) return;
         var clone = new PresetProfile
         {
-            Name = $"{src.Name} (복사본)",
+            Name = MakeUniqueName($"{src.Name} (복사본)"),
             Layout = src.Layout,
             Slots = src.Slots.Select(s => s.Clone()).ToList()
         };
@@ -69,6 +80,12 @@ public partial class PresetManagerWindow : Window
         if (PresetList.SelectedItem is not PresetProfile p) return;
         var newName = PresetNameInput.Text.Trim();
         if (string.IsNullOrWhiteSpace(newName)) return;
+        if (_presets.Any(other => !ReferenceEquals(other, p) && other.Name.Equals(newName, StringComparison.OrdinalIgnoreCase)))
+        {
+            MessageBox.Show(L10n.T($"'{newName}' 이름의 프리셋이 이미 존재합니다.", $"A preset named '{newName}' already exists."),
+                L10n.T("프리셋 관리", "Preset Manager"), MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
         p.Name = newName;
         PresetService.SavePresets(_presets);
         RefreshList(p);
@@ -93,28 +110,43 @@ public partial class PresetManagerWindow : Window
     private void ExportJson_Click(object sender, RoutedEventArgs e)
     {
         if (PresetList.SelectedItem is not PresetProfile p) return;
+        var invalid = Path.GetInvalidFileNameChars();
+        var safeFileName = new string(p.Name.Select(c => invalid.Contains(c) ? '_' : c).ToArray()).Trim();
+        if (string.IsNullOrWhiteSpace(safeFileName)) safeFileName = "preset";
+
         var dlg = new SaveFileDialog
         {
-            Title = "프리셋 JSON 내보내기",
+            Title = L10n.T("프리셋 JSON 내보내기", "Export Preset JSON"),
             Filter = "JSON 파일|*.json",
-            FileName = $"{p.Name}.json"
+            FileName = $"{safeFileName}.json"
         };
         if (dlg.ShowDialog() == true)
         {
-            // Strip sensitive SRT passphrases when exporting to shareable JSON
-            var exportCopy = new PresetProfile
+            try
             {
-                Name = p.Name,
-                Layout = p.Layout,
-                Slots = p.Slots.Select(s =>
+                // Strip sensitive SRT passphrases and mask URL credentials when exporting shareable JSON
+                var exportCopy = new PresetProfile
                 {
-                    var c = s.Clone();
-                    c.SrtPassphrase = string.Empty;
-                    return c;
-                }).ToList()
-            };
-            File.WriteAllText(dlg.FileName, JsonSerializer.Serialize(exportCopy, PresetService.JsonOpts));
-            MessageBox.Show("프리셋을 JSON으로 내보냈습니다. (보안을 위해 SRT Passphrase는 제외되었습니다.)", "내보내기 완료", MessageBoxButton.OK, MessageBoxImage.Information);
+                    Name = p.Name,
+                    Layout = p.Layout,
+                    Slots = p.Slots.Select(s =>
+                    {
+                        var c = s.Clone();
+                        c.SrtPassphrase = string.Empty;
+                        c.Url = SecretProtector.SanitizeUrlForLogs(c.Url);
+                        return c;
+                    }).ToList()
+                };
+                File.WriteAllText(dlg.FileName, JsonSerializer.Serialize(exportCopy, PresetService.JsonOpts));
+                MessageBox.Show(
+                    L10n.T("프리셋을 JSON으로 내보냈습니다. (보안을 위해 SRT Passphrase 및 URL 인증정보는 제외되었습니다.)",
+                           "Preset exported to JSON (SRT passphrases & URL secrets stripped for safety)."),
+                    L10n.T("내보내기 완료", "Export Complete"), MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"JSON 내보내기 실패: {ex.Message}", "오류", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
         }
     }
 
@@ -122,7 +154,7 @@ public partial class PresetManagerWindow : Window
     {
         var dlg = new OpenFileDialog
         {
-            Title = "프리셋 JSON 불러오기",
+            Title = L10n.T("프리셋 JSON 불러오기", "Import Preset JSON"),
             Filter = "JSON 파일|*.json"
         };
         if (dlg.ShowDialog() == true)
@@ -134,8 +166,12 @@ public partial class PresetManagerWindow : Window
                 if (imported != null)
                 {
                     imported.EnsureNineSlots();
-                    if (_presets.Any(p => p.Name.Equals(imported.Name, StringComparison.OrdinalIgnoreCase)))
-                        imported.Name += $" ({DateTime.Now:HHmm})";
+                    foreach (var s in imported.Slots)
+                    {
+                        if (!string.IsNullOrEmpty(s.SrtPassphrase) && !SecretProtector.IsProtected(s.SrtPassphrase))
+                            s.SrtPassphrase = SecretProtector.Protect(s.SrtPassphrase);
+                    }
+                    imported.Name = MakeUniqueName(imported.Name);
                     _presets.Add(imported);
                     PresetService.SavePresets(_presets);
                     RefreshList(imported);

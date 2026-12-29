@@ -35,6 +35,9 @@ public partial class MainWindow : Window
     private bool _allSleeping;
     private WindowState _prevWindowState = WindowState.Normal;
     private readonly bool _isSecondary;
+    private readonly string _windowInstanceId = Guid.NewGuid().ToString("N");
+    private readonly List<MainWindow> _secondaryWindows = new();
+    private FullscreenHudWindow? _fullscreenHud;
     private bool _sessionClearedForClose;
 
     public MainWindow(bool isSecondary = false)
@@ -58,7 +61,7 @@ public partial class MainWindow : Window
         // Create 9 persistent slot controls so switching layouts doesn't drop running streams
         for (int i = 0; i < 9; i++)
         {
-            var ctrl = new MultiviewSlotControl { Margin = new Thickness(3) };
+            var ctrl = new MultiviewSlotControl(_windowInstanceId) { Margin = new Thickness(3) };
             ctrl.AudioToggleRequested += OnSlotAudioToggle;
             ctrl.SourceConfigRequested += OnSlotConfigRequested;
             ctrl.MaximizeToggleRequested += OnSlotMaximizeToggle;
@@ -68,6 +71,9 @@ public partial class MainWindow : Window
             ctrl.LocalFileDropped += OnLocalFileDropped;
             ctrl.WebShortcutReceived += OnWebShortcutReceived;
             ctrl.SlotTargeted += idx => _targetedSlotIndex = idx;
+            ctrl.SleepStateChanged += OnSlotSleepStateChanged;
+            ctrl.SlotCleared += OnSlotCleared;
+            ctrl.SnapshotCaptured += (idx, path) => ShowToast(L10n.T($"📷 CH {idx + 1} 스냅샷 저장: {Path.GetFileName(path)}", $"📷 CH {idx + 1} snapshot saved: {Path.GetFileName(path)}"));
             ctrl.ConfigChanged += () => { if (!_isSecondary) SaveState(); };
             _slotControls[i] = ctrl;
         }
@@ -91,14 +97,17 @@ public partial class MainWindow : Window
         _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
         _clockTimer.Tick += (_, _) =>
         {
-            ClockText.Text = DateTime.Now.ToString("HH:mm:ss");
+            var clockStr = DateTime.Now.ToString("HH:mm:ss");
+            if (ClockText.Text != clockStr) ClockText.Text = clockStr;
             if (_onAirTimerRunning)
             {
                 var now = DateTime.UtcNow;
                 _onAirElapsed += now - _onAirLastTickUtc;
                 _onAirLastTickUtc = now;
-                TimerBtn.Content = $"⏱ {_onAirElapsed:hh\\:mm\\:ss}";
             }
+            var timerStr = FormatOnAirTimer(_onAirElapsed);
+            if (!Equals(TimerBtn.Content, timerStr)) TimerBtn.Content = timerStr;
+            _fullscreenHud?.UpdateClockAndTimer(clockStr, timerStr, _onAirTimerRunning);
         };
 
         _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
@@ -109,9 +118,15 @@ public partial class MainWindow : Window
         };
 
         Loaded += MainWindow_Loaded;
+        LocationChanged += (_, _) => _fullscreenHud?.RepositionOverOwner();
+        SizeChanged += (_, _) => _fullscreenHud?.RepositionOverOwner();
+        StateChanged += (_, _) => UpdateFullscreenHudVisibility();
         Closing += MainWindow_Closing;
         Closed += MainWindow_Closed;
     }
+
+    private static string FormatOnAirTimer(TimeSpan elapsed) =>
+        $"⏱ {(int)elapsed.TotalHours:D2}:{elapsed.Minutes:D2}:{elapsed.Seconds:D2}";
 
     private void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
@@ -141,20 +156,24 @@ public partial class MainWindow : Window
     private async Task CheckForUpdatesAsync()
     {
         var (hasUpdate, tag, url) = await UpdateCheckerService.CheckAsync();
-        if (hasUpdate && !string.IsNullOrWhiteSpace(url))
+        if (hasUpdate && UpdateCheckerService.IsTrustedReleaseUrl(url))
         {
             _updateReleaseUrl = url;
-            Dispatcher.Invoke(() =>
+            if (!Dispatcher.HasShutdownStarted && IsLoaded)
             {
-                UpdateLinkBtn.Content = L10n.T($"⬆ 새 버전 {tag}", $"⬆ Update {tag}");
-                UpdateLinkBtn.Visibility = Visibility.Visible;
-            });
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    if (!IsLoaded) return;
+                    UpdateLinkBtn.Content = L10n.T($"⬆ 새 버전 {tag}", $"⬆ Update {tag}");
+                    UpdateLinkBtn.Visibility = Visibility.Visible;
+                });
+            }
         }
     }
 
     private void UpdateLinkBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (string.IsNullOrWhiteSpace(_updateReleaseUrl)) return;
+        if (!UpdateCheckerService.IsTrustedReleaseUrl(_updateReleaseUrl)) return;
         try
         {
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
@@ -166,20 +185,52 @@ public partial class MainWindow : Window
         catch { }
     }
 
-    private void TimerBtn_Click(object sender, RoutedEventArgs e)
+    private void ToggleOnAirTimer()
     {
         _onAirTimerRunning = !_onAirTimerRunning;
         _onAirLastTickUtc = DateTime.UtcNow;
         TimerBtn.Style = (Style)FindResource(_onAirTimerRunning ? "MvAccentButtonStyle" : "MvButtonStyle");
+        _fullscreenHud?.UpdateClockAndTimer(DateTime.Now.ToString("HH:mm:ss"), FormatOnAirTimer(_onAirElapsed), _onAirTimerRunning);
     }
 
-    private void TimerBtn_RightClick(object sender, MouseButtonEventArgs e)
+    private void ResetOnAirTimer()
     {
         _onAirTimerRunning = false;
         _onAirElapsed = TimeSpan.Zero;
         TimerBtn.Content = "⏱ 00:00:00";
         TimerBtn.Style = (Style)FindResource("MvButtonStyle");
+        _fullscreenHud?.UpdateClockAndTimer(DateTime.Now.ToString("HH:mm:ss"), "⏱ 00:00:00", false);
+    }
+
+    private void TimerBtn_Click(object sender, RoutedEventArgs e) => ToggleOnAirTimer();
+
+    private void TimerBtn_RightClick(object sender, MouseButtonEventArgs e)
+    {
+        ResetOnAirTimer();
         e.Handled = true;
+    }
+
+    private void UpdateFullscreenHudVisibility()
+    {
+        bool shouldShow = _isFullscreen && _settings.ShowClock && !_settings.CleanView && WindowState != WindowState.Minimized && IsLoaded;
+        if (shouldShow)
+        {
+            if (_fullscreenHud == null)
+            {
+                _fullscreenHud = new FullscreenHudWindow(this);
+                _fullscreenHud.TimerToggleRequested += ToggleOnAirTimer;
+                _fullscreenHud.TimerResetRequested += ResetOnAirTimer;
+            }
+            _fullscreenHud.UpdateClockAndTimer(DateTime.Now.ToString("HH:mm:ss"), FormatOnAirTimer(_onAirElapsed), _onAirTimerRunning);
+            _fullscreenHud.UpdateAudioTally(AudioStatusText.Text, _activeAudioSlots.Count > 0);
+            if (!_fullscreenHud.IsVisible) _fullscreenHud.Show();
+            _fullscreenHud.RepositionOverOwner();
+        }
+        else
+        {
+            if (_fullscreenHud != null && _fullscreenHud.IsVisible)
+                _fullscreenHud.Hide();
+        }
     }
 
     private void ApplyLanguage()
@@ -196,8 +247,11 @@ public partial class MainWindow : Window
         BtnNewWin.Content = L10n.T("+ 창", "+ Win");
         BtnPin.Content = "📌";
         BtnSettings.Content = L10n.T("⚙ 설정", "⚙ Set");
+        LblStatusAudio.Text = L10n.T("출력: ", "Audio: ");
+        LblStatusHotkey.Text = L10n.T("전역 단축키: ", "Hotkeys: ");
         ClockPanel.Visibility = _settings.ShowClock ? Visibility.Visible : Visibility.Collapsed;
         UpdateToolbarVisuals();
+        UpdateStatusBar();
     }
 
     private async void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
@@ -215,8 +269,20 @@ public partial class MainWindow : Window
     {
         _perfTimer.Stop();
         _clockTimer.Stop();
+        _toastTimer.Stop();
+        try { _fullscreenHud?.Close(); } catch { }
+        _fullscreenHud = null;
+        if (!_isSecondary)
+        {
+            foreach (var sec in _secondaryWindows.ToArray())
+            {
+                try { sec.Close(); } catch { }
+            }
+            _secondaryWindows.Clear();
+        }
         _hotkeyService.Dispose();
         _httpServer.Dispose();
+        _sysMonitor.Dispose();
         if (!_isSecondary) SaveState();
         foreach (var ctrl in _slotControls) ctrl.Dispose();
     }
@@ -237,10 +303,16 @@ public partial class MainWindow : Window
         _httpServer.OnLoadPreset = name => Dispatcher.Invoke(() =>
         {
             var found = _presets.FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-            if (found != null) SelectPreset(found);
+            if (found == null) return false;
+            SelectPreset(found);
+            return true;
         });
 
-        if (_settings.EnableHttpApi) _httpServer.Start(_settings.HttpApiPort, _settings.HttpApiKey);
+        if (_settings.EnableHttpApi)
+        {
+            if (!_httpServer.Start(_settings.HttpApiPort, _settings.HttpApiKey))
+                ShowToast(L10n.T($"⚠ HTTP API 포트 {_settings.HttpApiPort} 바인딩 실패", $"⚠ Failed to bind HTTP API port {_settings.HttpApiPort}"));
+        }
         else _httpServer.Stop();
     }
 
@@ -382,13 +454,14 @@ public partial class MainWindow : Window
         BtnTheme.Content = _settings.IsDarkTheme ? "☀️" : "🌙";
 
         UpdateAudioPill();
+        UpdateFullscreenHudVisibility();
     }
 
     private void UpdateAudioPill()
     {
         if (_activeAudioSlots.Count == 0)
         {
-            AudioStatusText.Text = "🔇 전체 음소거";
+            AudioStatusText.Text = L10n.T("🔇 전체 음소거", "🔇 All Muted");
             AudioStatusPill.SetResourceReference(Border.BackgroundProperty, "ButtonBgBrush");
             AudioStatusPill.SetResourceReference(Border.BorderBrushProperty, "BorderBrushTheme");
         }
@@ -402,17 +475,26 @@ public partial class MainWindow : Window
         else
         {
             var nums = string.Join(", ", _activeAudioSlots.OrderBy(i => i).Select(i => i + 1));
-            AudioStatusText.Text = $"🔊 멀티 청취: CH {nums}";
+            AudioStatusText.Text = L10n.T($"🔊 멀티 청취: CH {nums}", $"🔊 Multi: CH {nums}");
             AudioStatusPill.SetResourceReference(Border.BackgroundProperty, "AudioActiveSoftBrush");
             AudioStatusPill.SetResourceReference(Border.BorderBrushProperty, "AudioActiveBrush");
         }
+        _fullscreenHud?.UpdateAudioTally(AudioStatusText.Text, _activeAudioSlots.Count > 0);
     }
 
     private void UpdateStatusBar()
     {
-        StatusAudioDevice.Text = _settings.AudioOutputDeviceName;
-        StatusHotkey.Text = _settings.EnableGlobalHotkeys ? "ON (Alt+1~9)" : "OFF";
-        StatusApi.Text = _httpServer.IsRunning ? $"HTTP :{_httpServer.Port} 활성" : "OFF";
+        StatusAudioDevice.Text = string.IsNullOrWhiteSpace(_settings.AudioOutputDeviceId)
+            ? L10n.T("시스템 기본 출력 장치", "System Default Output")
+            : _settings.AudioOutputDeviceName;
+        StatusHotkey.Text = !_settings.EnableGlobalHotkeys
+            ? "OFF"
+            : (_hotkeyService.HasConflict
+                ? L10n.T($"일부 충돌 ({_hotkeyService.RegisteredCount}/10)", $"Conflict ({_hotkeyService.RegisteredCount}/10)")
+                : "ON (Alt+1~9)");
+        StatusApi.Text = _httpServer.IsRunning
+            ? L10n.T($"HTTP :{_httpServer.Port} 활성", $"HTTP :{_httpServer.Port} Active")
+            : (_settings.EnableHttpApi && !_isSecondary ? L10n.T("포트 충돌", "Port Error") : "OFF");
     }
 
     private void ShowToast(string msg)
@@ -550,11 +632,29 @@ public partial class MainWindow : Window
         if (fromAudio) _activeAudioSlots.Add(toIdx);
         if (toAudio) _activeAudioSlots.Add(fromIdx);
 
-        _slotControls[fromIdx].Bind(fromIdx, _currentPreset.Slots[fromIdx], _settings, _activeAudioSlots.Contains(fromIdx), _maximizedSlotIndex == fromIdx);
-        _slotControls[toIdx].Bind(toIdx, _currentPreset.Slots[toIdx], _settings, _activeAudioSlots.Contains(toIdx), _maximizedSlotIndex == toIdx);
+        bool highMulti = IsHighMultiChannel;
+        _slotControls[fromIdx].Bind(fromIdx, _currentPreset.Slots[fromIdx], _settings, _activeAudioSlots.Contains(fromIdx), _maximizedSlotIndex == fromIdx, highMulti);
+        _slotControls[toIdx].Bind(toIdx, _currentPreset.Slots[toIdx], _settings, _activeAudioSlots.Contains(toIdx), _maximizedSlotIndex == toIdx, highMulti);
         UpdateAudioPill();
         SaveState();
-        ShowToast($"CH {fromIdx + 1} ↔ CH {toIdx + 1} 위치 스왑 완료");
+        ShowToast(L10n.T($"CH {fromIdx + 1} ↔ CH {toIdx + 1} 위치 스왑 완료", $"Swapped CH {fromIdx + 1} ↔ CH {toIdx + 1}"));
+    }
+
+    private void OnSlotSleepStateChanged(int slotIndex, bool sleeping)
+    {
+        if (sleeping && _activeAudioSlots.Remove(slotIndex))
+            UpdateAudioPill();
+        if (!sleeping && _allSleeping)
+        {
+            _allSleeping = false;
+            UpdateToolbarVisuals();
+        }
+    }
+
+    private void OnSlotCleared(int slotIndex)
+    {
+        if (_activeAudioSlots.Remove(slotIndex))
+            UpdateAudioPill();
     }
 
     private void OnSlotNameChanged(int slotIndex, string newName)
@@ -581,9 +681,9 @@ public partial class MainWindow : Window
         if (slot.Name.StartsWith("CH ") || slot.Name == "빈 슬롯")
             slot.Name = Path.GetFileNameWithoutExtension(filePath);
 
-        _slotControls[slotIndex].Bind(slotIndex, slot, _settings, _activeAudioSlots.Contains(slotIndex), _maximizedSlotIndex == slotIndex);
+        _slotControls[slotIndex].Bind(slotIndex, slot, _settings, _activeAudioSlots.Contains(slotIndex), _maximizedSlotIndex == slotIndex, IsHighMultiChannel);
         SaveState();
-        ShowToast($"CH {slotIndex + 1} 로컬 영상 로드: {Path.GetFileName(filePath)}");
+        ShowToast(L10n.T($"CH {slotIndex + 1} 로컬 영상 로드: {Path.GetFileName(filePath)}", $"CH {slotIndex + 1} loaded: {Path.GetFileName(filePath)}"));
     }
 
     // ================= TOOLBAR & KEYBOARD =================
@@ -594,8 +694,9 @@ public partial class MainWindow : Window
         int visible = GetVisibleSlotCount(_layout);
         if (_activeAudioSlots.RemoveWhere(i => i >= visible) > 0)
         {
+            bool highMulti = IsHighMultiChannel;
             for (int i = visible; i < 9; i++)
-                _slotControls[i].UpdateViewFlags(_settings, false, false);
+                _slotControls[i].UpdateViewFlags(_settings, false, false, highMulti);
         }
         RebuildGridLayout();
         SaveState();
@@ -607,19 +708,24 @@ public partial class MainWindow : Window
         _currentPreset.EnsureNineSlots();
         _layout = NormalizeLayout(_currentPreset.Layout);
         _maximizedSlotIndex = null;
+        _allSleeping = false;
+        int visible = GetVisibleSlotCount(_layout);
+        _activeAudioSlots.RemoveWhere(i => i >= visible);
         BindPresetDropdown();
         BindAllSlotsToCurrentPreset();
         RebuildGridLayout();
-        ShowToast($"프리셋 불러오기: {_currentPreset.Name}");
+        UpdateAudioPill();
+        ShowToast(L10n.T($"프리셋 불러오기: {_currentPreset.Name}", $"Loaded preset: {_currentPreset.Name}"));
     }
 
     private void MuteAll()
     {
         _activeAudioSlots.Clear();
+        bool highMulti = IsHighMultiChannel;
         for (int i = 0; i < 9; i++)
-            _slotControls[i].UpdateViewFlags(_settings, false, _maximizedSlotIndex == i);
+            _slotControls[i].UpdateViewFlags(_settings, false, _maximizedSlotIndex == i, highMulti);
         UpdateAudioPill();
-        ShowToast("전체 음소거");
+        ShowToast(L10n.T("전체 음소거", "All Muted"));
     }
 
     private void SyncAll()
@@ -644,21 +750,48 @@ public partial class MainWindow : Window
 
     private void ManagePresets_Click(object sender, RoutedEventArgs e)
     {
+        var previousPreset = _currentPreset;
         var dlg = new PresetManagerWindow(_presets, _currentPreset) { Owner = this };
         dlg.ShowDialog();
-        if (!_presets.Contains(_currentPreset))
-            _currentPreset = _presets.First();
+        PresetProfile target = _currentPreset;
+        if (!_presets.Contains(target))
+            target = _presets.First();
         if (dlg.SelectedPreset != null && _presets.Contains(dlg.SelectedPreset))
-            _currentPreset = dlg.SelectedPreset;
-        SelectPreset(_currentPreset);
+            target = dlg.SelectedPreset;
+
+        if (!ReferenceEquals(target, previousPreset))
+        {
+            SelectPreset(target);
+        }
+        else
+        {
+            // Active preset unchanged: refresh dropdown names without disrupting running live streams
+            BindPresetDropdown();
+        }
         SaveState();
     }
 
     private void NewWindow_Click(object sender, RoutedEventArgs e)
     {
         var win = new MainWindow(isSecondary: true);
+        _secondaryWindows.Add(win);
+        win.Closed += (_, _) => _secondaryWindows.Remove(win);
         win.Show();
-        ShowToast("보조 모니터용 새 멀티뷰 창을 열었습니다");
+        ShowToast(L10n.T("보조 모니터용 새 멀티뷰 창을 열었습니다", "Opened secondary multiview window"));
+    }
+
+    private void Snapshot_Click(object sender, RoutedEventArgs e) => CaptureGridSnapshot();
+
+    private void CaptureGridSnapshot()
+    {
+        string tag = _maximizedSlotIndex is int m
+            ? $"CH{m + 1}_{_currentPreset.Slots[m].Name}"
+            : $"{_layout}";
+        var path = SnapshotService.CaptureElementToPng(MultiviewGrid, tag);
+        if (!string.IsNullOrEmpty(path))
+            ShowToast(L10n.T($"📷 스냅샷 저장됨: {Path.GetFileName(path)}", $"📷 Snapshot saved: {Path.GetFileName(path)}"));
+        else
+            ShowToast(L10n.T("⚠ 스냅샷 캡처 실패", "⚠ Snapshot capture failed"));
     }
 
     private void LayoutBtn_Click(object sender, RoutedEventArgs e)
@@ -727,6 +860,7 @@ public partial class MainWindow : Window
     {
         _allSleeping = !_allSleeping;
         if (_allSleeping) _activeAudioSlots.Clear();
+        RefreshAllSlotFlags();
         for (int i = 0; i < 9; i++)
             _slotControls[i].SetSleeping(_allSleeping);
         UpdateToolbarVisuals();
@@ -823,6 +957,9 @@ public partial class MainWindow : Window
             case "fullscreen":
                 ToggleFullscreen();
                 break;
+            case "snapshot":
+                CaptureGridSnapshot();
+                break;
             case "escape":
                 if (_maximizedSlotIndex != null)
                 {
@@ -839,8 +976,8 @@ public partial class MainWindow : Window
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        // Ignore shortcuts while typing in any TextBox or ComboBox
-        if (Keyboard.FocusedElement is TextBox || _slotControls.Any(c => c.IsEditingName))
+        // Ignore shortcuts while typing in any TextBox or interacting with a focused ComboBox
+        if (Keyboard.FocusedElement is TextBox or ComboBox or ComboBoxItem || _slotControls.Any(c => c.IsEditingName))
             return;
 
         // Handle WPF Key.System so F10 never activates the system menu bar
@@ -883,6 +1020,12 @@ public partial class MainWindow : Window
         if (key == Key.F11)
         {
             ToggleFullscreen();
+            e.Handled = true;
+            return;
+        }
+        if (key == Key.F12)
+        {
+            CaptureGridSnapshot();
             e.Handled = true;
             return;
         }

@@ -64,7 +64,7 @@ public class SlotConfig
 
     public SlotConfig Clone() => (SlotConfig)MemberwiseClone();
 
-    public string GetBadgeHex() => PlatformLabel.ToUpperInvariant() switch
+    public string GetBadgeHex() => (PlatformLabel ?? "NONE").ToUpperInvariant() switch
     {
         "YOUTUBE" => "#EF4444",
         "TWITCH" => "#9333EA",
@@ -76,6 +76,7 @@ public class SlotConfig
         "NDI" => "#0EA5E9",
         "SRT" => "#10B981",
         "RTMP" => "#F59E0B",
+        "HLS" => "#06B6D4",
         "LOCAL" => "#EC4899",
         _ => "#475569"
     };

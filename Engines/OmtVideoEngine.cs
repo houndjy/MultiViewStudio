@@ -19,8 +19,11 @@ public sealed class OmtVideoEngine : IDisposable
     private Task? _workerTask;
     private WriteableBitmap? _bitmap;
 
+    private readonly object _audioLock = new();
+    private MMDevice? _audioDevice;
     private WasapiOut? _wasapiOut;
     private BufferedWaveProvider? _audioBuffer;
+    private byte[] _audioScratch = Array.Empty<byte>();
     private int _currentSampleRate;
     private int _currentChannels;
     private string? _audioDeviceId;
@@ -28,6 +31,7 @@ public sealed class OmtVideoEngine : IDisposable
     private volatile bool _audioEnabled;
     private volatile float _gainFactor = 1.0f;
     private volatile bool _disposed;
+    private int _sessionId;
 
     public double PeakLeftDb { get; private set; } = -60;
     public double PeakRightDb { get; private set; } = -60;
@@ -50,10 +54,13 @@ public sealed class OmtVideoEngine : IDisposable
     {
         _audioEnabled = enabled;
         _gainFactor = Math.Clamp(gainPercent, 0, 200) / 100f;
-        if (_audioDeviceId != wasapiDeviceId)
+        lock (_audioLock)
         {
-            _audioDeviceId = wasapiDeviceId;
-            ResetAudioOutput();
+            if (_audioDeviceId != wasapiDeviceId || !enabled)
+            {
+                _audioDeviceId = wasapiDeviceId;
+                ResetAudioOutputLocked();
+            }
         }
     }
 
@@ -66,31 +73,35 @@ public sealed class OmtVideoEngine : IDisposable
             return;
         }
 
-        _audioDeviceId = wasapiDeviceId;
+        int session = Interlocked.Increment(ref _sessionId);
+        lock (_audioLock) { _audioDeviceId = wasapiDeviceId; }
         _cts = new CancellationTokenSource();
         var ct = _cts.Token;
-        _workerTask = Task.Run(() => ReceiveLoop(address.Trim(), previewMode, ct), ct);
+        _workerTask = Task.Run(() => ReceiveLoop(address.Trim(), previewMode, session, ct), ct);
     }
 
     public void Stop()
     {
+        Interlocked.Increment(ref _sessionId);
         try { _cts?.Cancel(); } catch { }
         try { _workerTask?.Wait(500); } catch { }
         _cts?.Dispose();
         _cts = null;
         _workerTask = null;
         IsConnected = false;
+        IsCurrentFrameBlack = false;
         CurrentMbps = 0;
         PeakLeftDb = -60;
         PeakRightDb = -60;
-        ResetAudioOutput();
+        lock (_audioLock) { ResetAudioOutputLocked(); }
     }
 
-    private void ReceiveLoop(string address, bool previewMode, CancellationToken ct)
+    private void ReceiveLoop(string address, bool previewMode, int session, CancellationToken ct)
     {
         OMTReceive? receiver = null;
         long lastBytes = 0;
         var lastStatTime = DateTime.UtcNow;
+        var lastVideoUtc = DateTime.UtcNow;
 
         try
         {
@@ -105,14 +116,24 @@ public sealed class OmtVideoEngine : IDisposable
 
             while (!ct.IsCancellationRequested)
             {
-                IsConnected = receiver.IsConnected();
+                bool connected = receiver.IsConnected();
+                if (!connected && IsConnected)
+                {
+                    PeakLeftDb = -60;
+                    PeakRightDb = -60;
+                    CurrentMbps = 0;
+                    IsCurrentFrameBlack = false;
+                    StatsText = "OMT 신호 끊김 — 재연결 대기";
+                }
+                IsConnected = connected;
 
                 if (receiver.Receive(OMTFrameType.Video | OMTFrameType.Audio, 40, ref frame))
                 {
                     if (frame.Type == OMTFrameType.Video && frame.Data != IntPtr.Zero && frame.Width > 0 && frame.Height > 0)
                     {
                         ReceivedVideoFrames++;
-                        RenderVideoFrame(frame);
+                        lastVideoUtc = DateTime.UtcNow;
+                        RenderVideoFrame(frame, session);
 
                         var now = DateTime.UtcNow;
                         if ((now - lastStatTime).TotalMilliseconds >= 1000)
@@ -128,8 +149,12 @@ public sealed class OmtVideoEngine : IDisposable
                     }
                     else if (frame.Type == OMTFrameType.Audio && frame.Data != IntPtr.Zero && frame.SamplesPerChannel > 0)
                     {
-                        ProcessAudioFrame(frame);
+                        ProcessAudioFrame(frame, ct);
                     }
+                }
+                else if (connected && (DateTime.UtcNow - lastVideoUtc).TotalSeconds > 2.0)
+                {
+                    CurrentMbps = 0;
                 }
             }
         }
@@ -142,15 +167,21 @@ public sealed class OmtVideoEngine : IDisposable
         {
             try { receiver?.Dispose(); } catch { }
             IsConnected = false;
+            CurrentMbps = 0;
+            PeakLeftDb = -60;
+            PeakRightDb = -60;
+            IsCurrentFrameBlack = false;
         }
     }
 
-    private unsafe void RenderVideoFrame(OMTMediaFrame frame)
+    private unsafe void RenderVideoFrame(OMTMediaFrame frame, int session)
     {
         int w = frame.Width;
         int h = frame.Height;
         int srcStride = frame.Stride > 0 ? frame.Stride : w * 4;
-        int copyBytes = Math.Min(frame.DataLength, srcStride * h);
+        long totalLong = (long)srcStride * h;
+        if (w <= 0 || h <= 0 || srcStride < w * 4 || totalLong <= 0 || totalLong > int.MaxValue) return;
+        int copyBytes = Math.Min(frame.DataLength, (int)totalLong);
         if (copyBytes <= 0) return;
 
         if (BlackDetectionEnabled)
@@ -165,60 +196,75 @@ public sealed class OmtVideoEngine : IDisposable
             if (nowTick - _lastRenderTick < (1000 / maxFps)) return;
             _lastRenderTick = nowTick;
         }
+        if (_targetImage.Dispatcher.HasShutdownStarted) return;
         if (Interlocked.CompareExchange(ref _renderInFlight, 1, 0) != 0) return;
 
-        // Rent pooled buffer off the receive thread before handing to UI thread (zero per-frame GC churn)
-        var managedCopy = ArrayPool<byte>.Shared.Rent(copyBytes);
-        Marshal.Copy(frame.Data, managedCopy, 0, copyBytes);
-
-        _targetImage.Dispatcher.BeginInvoke(() =>
+        byte[]? managedCopy = null;
+        try
         {
-            try
-            {
-                if (_disposed) return;
-                if (_bitmap == null || _bitmap.PixelWidth != w || _bitmap.PixelHeight != h)
-                {
-                    _bitmap = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgra32, null);
-                    _targetImage.Source = _bitmap;
-                }
+            managedCopy = ArrayPool<byte>.Shared.Rent(copyBytes);
+            Marshal.Copy(frame.Data, managedCopy, 0, copyBytes);
 
-                _bitmap.Lock();
+            var op = _targetImage.Dispatcher.BeginInvoke(() =>
+            {
                 try
                 {
-                    int dstStride = _bitmap.BackBufferStride;
-                    int rowBytes = Math.Min(srcStride, dstStride);
-                    byte* dstPtr = (byte*)_bitmap.BackBuffer;
-                    fixed (byte* srcBase = managedCopy)
+                    if (_disposed || Volatile.Read(ref _sessionId) != session) return;
+                    if (_bitmap == null || _bitmap.PixelWidth != w || _bitmap.PixelHeight != h)
                     {
-                        for (int y = 0; y < h; y++)
-                        {
-                            int srcOff = y * srcStride;
-                            if (srcOff + rowBytes > copyBytes) break;
-                            Buffer.MemoryCopy(srcBase + srcOff, dstPtr + (y * dstStride), dstStride, rowBytes);
-                        }
+                        _bitmap = new WriteableBitmap(w, h, 96, 96, PixelFormats.Bgr32, null);
                     }
-                    _bitmap.AddDirtyRect(new Int32Rect(0, 0, w, h));
+                    if (!ReferenceEquals(_targetImage.Source, _bitmap))
+                        _targetImage.Source = _bitmap;
+
+                    _bitmap.Lock();
+                    try
+                    {
+                        int dstStride = _bitmap.BackBufferStride;
+                        int rowBytes = Math.Min(srcStride, dstStride);
+                        byte* dstPtr = (byte*)_bitmap.BackBuffer;
+                        fixed (byte* srcBase = managedCopy)
+                        {
+                            for (int y = 0; y < h; y++)
+                            {
+                                int srcOff = y * srcStride;
+                                if (srcOff + rowBytes > copyBytes) break;
+                                Buffer.MemoryCopy(srcBase + srcOff, dstPtr + (y * dstStride), dstStride, rowBytes);
+                            }
+                        }
+                        _bitmap.AddDirtyRect(new Int32Rect(0, 0, w, h));
+                    }
+                    finally
+                    {
+                        _bitmap.Unlock();
+                    }
                 }
                 finally
                 {
-                    _bitmap.Unlock();
+                    ArrayPool<byte>.Shared.Return(managedCopy);
+                    Interlocked.Exchange(ref _renderInFlight, 0);
                 }
-            }
-            finally
+            });
+            op.Aborted += (_, _) =>
             {
                 ArrayPool<byte>.Shared.Return(managedCopy);
                 Interlocked.Exchange(ref _renderInFlight, 0);
-            }
-        });
+            };
+        }
+        catch
+        {
+            if (managedCopy != null) ArrayPool<byte>.Shared.Return(managedCopy);
+            Interlocked.Exchange(ref _renderInFlight, 0);
+        }
     }
 
-    private unsafe void ProcessAudioFrame(OMTMediaFrame frame)
+    private unsafe void ProcessAudioFrame(OMTMediaFrame frame, CancellationToken ct)
     {
         int channels = Math.Max(1, frame.Channels);
         int samples = frame.SamplesPerChannel;
         int sampleRate = frame.SampleRate > 0 ? frame.SampleRate : 48000;
-        int totalFloats = channels * samples;
-        if (frame.DataLength < totalFloats * sizeof(float)) return;
+        long totalBytes = (long)channels * samples * sizeof(float);
+        if (samples <= 0 || totalBytes <= 0 || frame.DataLength < totalBytes) return;
 
         float* src = (float*)frame.Data;
         float maxL = 0f, maxR = 0f;
@@ -235,15 +281,14 @@ public sealed class OmtVideoEngine : IDisposable
         PeakLeftDb = maxL > 0.00001f ? Math.Max(-60, 20 * Math.Log10(maxL)) : -60;
         PeakRightDb = maxR > 0.00001f ? Math.Max(-60, 20 * Math.Log10(maxR)) : -60;
 
-        if (!_audioEnabled) return;
+        if (!_audioEnabled || ct.IsCancellationRequested) return;
 
-        EnsureAudioOutput(sampleRate, 2);
-        if (_audioBuffer == null) return;
+        int outLen = samples * 2 * sizeof(float);
+        if (_audioScratch.Length < outLen)
+            _audioScratch = new byte[outLen];
 
-        // Interleave first 2 channels as stereo IEEE float32 with gain
-        var outBytes = new byte[samples * 2 * sizeof(float)];
         float gain = _gainFactor;
-        fixed (byte* outPtr = outBytes)
+        fixed (byte* outPtr = _audioScratch)
         {
             float* dst = (float*)outPtr;
             for (int i = 0; i < samples; i++)
@@ -254,19 +299,26 @@ public sealed class OmtVideoEngine : IDisposable
                 dst[i * 2 + 1] = r;
             }
         }
-        _audioBuffer.AddSamples(outBytes, 0, outBytes.Length);
+
+        lock (_audioLock)
+        {
+            if (!_audioEnabled || ct.IsCancellationRequested) return;
+            EnsureAudioOutputLocked(sampleRate, 2);
+            _audioBuffer?.AddSamples(_audioScratch, 0, outLen);
+        }
     }
 
-    private void EnsureAudioOutput(int sampleRate, int channels)
+    private void EnsureAudioOutputLocked(int sampleRate, int channels)
     {
         if (_wasapiOut != null && _currentSampleRate == sampleRate && _currentChannels == channels)
             return;
 
-        ResetAudioOutput();
+        ResetAudioOutputLocked();
         try
         {
             var device = AudioDeviceService.ResolveDevice(_audioDeviceId);
             if (device == null) return;
+            _audioDevice = device;
 
             var fmt = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, channels);
             _audioBuffer = new BufferedWaveProvider(fmt)
@@ -282,16 +334,18 @@ public sealed class OmtVideoEngine : IDisposable
         }
         catch
         {
-            ResetAudioOutput();
+            ResetAudioOutputLocked();
         }
     }
 
-    private void ResetAudioOutput()
+    private void ResetAudioOutputLocked()
     {
         try { _wasapiOut?.Stop(); } catch { }
         try { _wasapiOut?.Dispose(); } catch { }
+        try { _audioDevice?.Dispose(); } catch { }
         _wasapiOut = null;
         _audioBuffer = null;
+        _audioDevice = null;
     }
 
     public void Dispose()

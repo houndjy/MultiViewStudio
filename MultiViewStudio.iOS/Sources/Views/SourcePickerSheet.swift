@@ -30,6 +30,8 @@ struct SourcePickerSheet: View {
     @State private var localLoop: Bool = true
     @State private var localSpeed: Double = 1.0
     @State private var showFileImporter: Bool = false
+    @State private var isCopyingFile: Bool = false
+    @State private var copyErrorMessage: String = ""
 
     init(slotIndex: Int, initialConfig: SlotConfig, onApply: @escaping (SlotConfig) -> Void) {
         self.slotIndex = slotIndex
@@ -117,10 +119,20 @@ struct SourcePickerSheet: View {
                 allowsMultipleSelection: false
             ) { result in
                 if case .success(let urls) = result, let picked = urls.first {
-                    if let copied = copyLocalVideoToSandbox(picked) {
-                        localPath = copied.path
-                        if name.isEmpty || name.hasPrefix("CH ") {
-                            name = picked.deletingPathExtension().lastPathComponent
+                    isCopyingFile = true
+                    copyErrorMessage = ""
+                    Task.detached(priority: .userInitiated) {
+                        let copiedRel = Self.copyLocalVideoToSandbox(picked)
+                        await MainActor.run {
+                            isCopyingFile = false
+                            if let rel = copiedRel {
+                                localPath = rel
+                                if name.isEmpty || name.hasPrefix("CH ") {
+                                    name = picked.deletingPathExtension().lastPathComponent
+                                }
+                            } else {
+                                copyErrorMessage = store.t("영상 파일 복사에 실패했습니다.", "Failed to copy video file.")
+                            }
                         }
                     }
                 }
@@ -177,10 +189,10 @@ struct SourcePickerSheet: View {
                         .multilineTextAlignment(.trailing)
                         .frame(width: 90)
                 }
-                TextField("Stream ID (선택)", text: $srtStreamId)
+                TextField(store.t("Stream ID (선택)", "Stream ID (optional)"), text: $srtStreamId)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
-                SecureField("Passphrase (10~79자, 선택)", text: $srtPassphrase)
+                SecureField(store.t("Passphrase (10~79자, 선택)", "Passphrase (10-79 chars, optional)"), text: $srtPassphrase)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
             }
@@ -193,6 +205,20 @@ struct SourcePickerSheet: View {
                 showFileImporter = true
             } label: {
                 Label(store.t("파일 앱에서 영상 선택 (.mp4 / .mov / .mkv / .ts)", "Pick Video from Files"), systemImage: "folder")
+            }
+            .disabled(isCopyingFile)
+            if isCopyingFile {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text(store.t("영상 파일 준비 중...", "Importing video file..."))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+            if !copyErrorMessage.isEmpty {
+                Text(copyErrorMessage)
+                    .font(.caption)
+                    .foregroundColor(.red)
             }
             if !localPath.isEmpty {
                 Text(URL(fileURLWithPath: localPath).lastPathComponent)
@@ -225,21 +251,22 @@ struct SourcePickerSheet: View {
         .buttonStyle(.plain)
     }
 
-    private func copyLocalVideoToSandbox(_ src: URL) -> URL? {
+    /// Copies the picked video on a background thread and returns a stable relative path ("LocalVideos/<file>")
+    /// that remains valid across app updates and 7-day sideload re-installations.
+    private static func copyLocalVideoToSandbox(_ src: URL) -> String? {
         let scoped = src.startAccessingSecurityScopedResource()
         defer { if scoped { src.stopAccessingSecurityScopedResource() } }
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let videosDir = docs.appendingPathComponent("LocalVideos", isDirectory: true)
-        try? FileManager.default.createDirectory(at: videosDir, withIntermediateDirectories: true)
-        let dst = videosDir.appendingPathComponent(src.lastPathComponent)
+        let videosDir = LocalVideoPathHelper.localVideosDir
+        let fileName = src.lastPathComponent
+        let dst = videosDir.appendingPathComponent(fileName)
         if FileManager.default.fileExists(atPath: dst.path) {
             try? FileManager.default.removeItem(at: dst)
         }
         do {
             try FileManager.default.copyItem(at: src, to: dst)
-            return dst
+            return "LocalVideos/\(fileName)"
         } catch {
-            return src
+            return nil
         }
     }
 
@@ -271,7 +298,7 @@ struct SourcePickerSheet: View {
             cfg.kind = netKind
             cfg.url = netUrl.trimmingCharacters(in: .whitespacesAndNewlines)
             cfg.platformLabel = netKind.rawValue.uppercased()
-            cfg.srtLatencyMs = Int(srtLatency) ?? 120
+            cfg.srtLatencyMs = max(20, min(8000, Int(srtLatency) ?? 120))
             cfg.srtStreamId = srtStreamId.trimmingCharacters(in: .whitespacesAndNewlines)
             cfg.srtPassphrase = srtPassphrase.trimmingCharacters(in: .whitespacesAndNewlines)
         } else {

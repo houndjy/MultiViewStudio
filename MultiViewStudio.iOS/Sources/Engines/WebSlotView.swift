@@ -25,6 +25,14 @@ struct WebSlotView: UIViewRepresentable {
         cfg.allowsPictureInPictureMediaPlayback = true
         cfg.websiteDataStore = .default()
 
+        // Ensure window.open() navigates inside the slot cleanly instead of failing on nil return
+        let popupShim = WKUserScript(
+            source: "window.open = function(u) { if (u) window.location.href = u; return window; };",
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        )
+        cfg.userContentController.addUserScript(popupShim)
+
         let webView = WKWebView(frame: .zero, configuration: cfg)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
@@ -127,7 +135,8 @@ struct WebSlotView: UIViewRepresentable {
             let normalized = (trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://"))
                 ? trimmed
                 : "https://" + trimmed
-            if let url = URL(string: normalized) {
+            let url = URL(string: normalized) ?? normalized.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed).flatMap { URL(string: $0) }
+            if let url {
                 webView.load(URLRequest(url: url))
             }
         }
@@ -136,18 +145,19 @@ struct WebSlotView: UIViewRepresentable {
             guard let webView else { return }
             let js = """
             (() => {
-              let jumped = false;
+              let foundLive = false;
               document.querySelectorAll('video').forEach(v => {
+                if (v.readyState >= 2) foundLive = true;
                 if (v.seekable && v.seekable.length > 0) {
                   const end = v.seekable.end(v.seekable.length - 1);
                   if (isFinite(end) && end - v.currentTime > 1.5) {
                     v.currentTime = Math.max(0, end - 0.5);
-                    jumped = true;
+                    foundLive = true;
                   }
                 }
                 if (v.paused) v.play().catch(() => {});
               });
-              return jumped;
+              return foundLive;
             })();
             """
             webView.evaluateJavaScript(js) { res, _ in

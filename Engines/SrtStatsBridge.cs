@@ -172,6 +172,7 @@ public sealed class SrtStatsBridge : IDisposable
     private int _srtSock = SRT_INVALID_SOCK;
     private int _listenSock = SRT_INVALID_SOCK;
     private int _allocatedPort;
+    private int _sessionGen;
     private bool _disposed;
 
     public double RttMs { get; private set; }
@@ -181,6 +182,7 @@ public sealed class SrtStatsBridge : IDisposable
     public double RecvMbps { get; private set; }
     public bool HasLiveTelemetry { get; private set; }
     public bool IsConnected { get; private set; }
+    public bool IsListening { get; private set; }
     public bool IsEncrypted { get; private set; }
     public string LastError { get; private set; } = string.Empty;
     public string LocalUdpUrl { get; private set; } = string.Empty;
@@ -254,21 +256,25 @@ public sealed class SrtStatsBridge : IDisposable
                 _srtGetLastError = GetFn<FnSrtGetLastError>("srt_getlasterror");
 
                 if (_srtStartup == null || _srtCreateSocket == null || _srtClose == null ||
-                    _srtSetSockFlag == null || _srtConnect == null || _srtRecv == null || _srtBStats == null)
-                    return false;
-
-                if (_srtStartup() < 0) return false;
-
-                AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+                    _srtSetSockFlag == null || _srtBind == null || _srtListen == null || _srtAccept == null ||
+                    _srtConnect == null || _srtRecv == null || _srtBStats == null)
                 {
-                    try { _srtCleanup?.Invoke(); } catch { }
-                };
+                    if (_libHandle != IntPtr.Zero) { NativeLibrary.Free(_libHandle); _libHandle = IntPtr.Zero; }
+                    return false;
+                }
+
+                if (_srtStartup() < 0)
+                {
+                    if (_libHandle != IntPtr.Zero) { NativeLibrary.Free(_libHandle); _libHandle = IntPtr.Zero; }
+                    return false;
+                }
 
                 _libLoaded = true;
                 return true;
             }
             catch
             {
+                if (_libHandle != IntPtr.Zero) { try { NativeLibrary.Free(_libHandle); } catch { } _libHandle = IntPtr.Zero; }
                 return false;
             }
         }
@@ -285,6 +291,7 @@ public sealed class SrtStatsBridge : IDisposable
     /// </summary>
     public bool TryStart(SlotConfig config)
     {
+        if (_disposed) return false;
         Stop();
         LastError = string.Empty;
 
@@ -311,6 +318,7 @@ public sealed class SrtStatsBridge : IDisposable
             return false;
         }
 
+        int gen = Interlocked.Increment(ref _sessionGen);
         _allocatedPort = port;
         LocalUdpUrl = $"udp://127.0.0.1:{port}?overrun_nonfatal=1&fifo_size=65536";
         IsEncrypted = parsed.PassphraseBytes.Length > 0;
@@ -318,7 +326,7 @@ public sealed class SrtStatsBridge : IDisposable
         _cts = new CancellationTokenSource();
         var ct = _cts.Token;
 
-        _worker = Task.Run(() => RelayLoop(parsed, port, ct), ct);
+        _worker = Task.Run(() => RelayLoop(parsed, port, gen, ct), ct);
         return true;
     }
 
@@ -407,7 +415,13 @@ public sealed class SrtStatsBridge : IDisposable
         // Priority: DPAPI-protected SlotConfig.SrtPassphrase, fallback to inline URI passphrase
         if (!string.IsNullOrEmpty(config.SrtPassphrase))
         {
-            result.PassphraseBytes = SecretProtector.UnprotectToUtf8Bytes(config.SrtPassphrase);
+            if (!SecretProtector.TryUnprotectToUtf8Bytes(config.SrtPassphrase, out var decrypted, out bool decFailed) || decFailed)
+            {
+                ClearParsedSecrets(ref result);
+                error = "SRT Passphrase 복호화 실패 — 소스 설정에서 암호를 다시 입력해 주세요";
+                return false;
+            }
+            result.PassphraseBytes = decrypted;
         }
         else if (!string.IsNullOrEmpty(inlinePass))
         {
@@ -424,21 +438,24 @@ public sealed class SrtStatsBridge : IDisposable
         return true;
     }
 
-    private void RelayLoop(ParsedSrtParams p, int localUdpPort, CancellationToken ct)
+    private void RelayLoop(ParsedSrtParams p, int localUdpPort, int gen, CancellationToken ct)
     {
-        int sock = SRT_INVALID_SOCK;
-        int dataSock = SRT_INVALID_SOCK;
         UdpClient? udpOut = null;
 
         try
         {
-            sock = _srtCreateSocket!();
+            int sock = _srtCreateSocket!();
             if (sock == SRT_INVALID_SOCK)
             {
-                LastError = $"SRT 소켓 생성 실패 ({GetSafeSrtError()})";
+                if (Volatile.Read(ref _sessionGen) == gen)
+                    LastError = $"SRT 소켓 생성 실패 ({GetSafeSrtError()})";
                 return;
             }
-            _srtSock = sock;
+
+            if (p.Mode == "listener")
+                Interlocked.Exchange(ref _listenSock, sock);
+            else
+                Interlocked.Exchange(ref _srtSock, sock);
 
             SetIntOpt(sock, SRTO_TRANSTYPE, SRTT_LIVE);
             SetBoolOpt(sock, SRTO_RCVSYN, true);
@@ -463,42 +480,52 @@ public sealed class SrtStatsBridge : IDisposable
                 ClearParsedSecrets(ref p);
                 if (rcPass == SRT_ERROR)
                 {
-                    LastError = $"SRT 암호화 설정 실패 ({GetSafeSrtError()})";
+                    if (Volatile.Read(ref _sessionGen) == gen)
+                        LastError = $"SRT 암호화 설정 실패 ({GetSafeSrtError()})";
                     return;
                 }
             }
 
-            var ipAddr = ResolveIpv4(p.Host, p.Mode == "listener");
-            if (ipAddr == null)
+            var ipAddr = ResolveIpv4(p.Host, p.Mode == "listener", ct);
+            if (ipAddr == null || ct.IsCancellationRequested)
             {
-                LastError = "SRT 호스트 주소 해석 실패";
+                if (!ct.IsCancellationRequested && Volatile.Read(ref _sessionGen) == gen)
+                    LastError = "SRT 호스트 주소 해석 실패";
                 return;
             }
             var sockAddr = BuildSockAddrIn(ipAddr, p.Port);
 
+            int dataSock = SRT_INVALID_SOCK;
             if (p.Mode == "listener")
             {
                 if (_srtBind!(sock, sockAddr, sockAddr.Length) == SRT_ERROR ||
                     _srtListen!(sock, 1) == SRT_ERROR)
                 {
-                    LastError = $"SRT Listener 바인드 실패 ({GetSafeSrtError()})";
+                    if (Volatile.Read(ref _sessionGen) == gen)
+                        LastError = $"SRT Listener 바인드 실패 ({GetSafeSrtError()})";
                     return;
                 }
-                _listenSock = sock;
+                IsListening = true;
 
                 var peerAddr = new byte[16];
-                int peerLen = peerAddr.Length;
                 while (!ct.IsCancellationRequested)
                 {
+                    int peerLen = peerAddr.Length;
                     dataSock = _srtAccept!(sock, peerAddr, ref peerLen);
                     if (dataSock != SRT_INVALID_SOCK) break;
                     int err = _srtGetLastError?.Invoke(IntPtr.Zero) ?? 0;
                     if (err == 6003 || err == 6002) continue; // timeout / async again
                     if (ct.IsCancellationRequested) return;
-                    LastError = $"SRT 연결 대기 오류 ({GetSafeSrtError()})";
+                    if (Volatile.Read(ref _sessionGen) == gen)
+                        LastError = $"SRT 연결 대기 오류 ({GetSafeSrtError()})";
                     return;
                 }
-                _srtSock = dataSock;
+                if (ct.IsCancellationRequested)
+                {
+                    CloseSocketSafe(ref dataSock);
+                    return;
+                }
+                Interlocked.Exchange(ref _srtSock, dataSock);
                 SetIntOpt(dataSock, SRTO_RCVTIMEO, 500);
             }
             else
@@ -509,35 +536,43 @@ public sealed class SrtStatsBridge : IDisposable
                     var anyAddr = BuildSockAddrIn(IPAddress.Any, p.Port);
                     if (_srtBind!(sock, anyAddr, anyAddr.Length) == SRT_ERROR)
                     {
-                        LastError = $"SRT Rendezvous 바인드 실패 ({GetSafeSrtError()})";
+                        if (Volatile.Read(ref _sessionGen) == gen)
+                            LastError = $"SRT Rendezvous 바인드 실패 ({GetSafeSrtError()})";
                         return;
                     }
                 }
 
                 if (_srtConnect!(sock, sockAddr, sockAddr.Length) == SRT_ERROR)
                 {
-                    LastError = $"SRT 연결 실패 ({GetSafeSrtError()})";
+                    if (Volatile.Read(ref _sessionGen) == gen)
+                        LastError = $"SRT 연결 실패 ({GetSafeSrtError()})";
                     return;
                 }
                 dataSock = sock;
             }
 
-            if (ct.IsCancellationRequested) return;
+            if (ct.IsCancellationRequested || Volatile.Read(ref _sessionGen) != gen) return;
 
             IsConnected = true;
             LastError = string.Empty;
 
             udpOut = new UdpClient();
+            // Disable Windows SIO_UDP_CONNRESET so ICMP Port Unreachable while libmpv binds never kills the SRT relay
+            try { udpOut.Client.IOControl(-1744830452, new byte[] { 0 }, null); } catch { }
             var localEp = new IPEndPoint(IPAddress.Loopback, localUdpPort);
             var recvBuf = new byte[4096];
             var lastStatsUtc = DateTime.UtcNow;
 
-            while (!ct.IsCancellationRequested)
+            while (!ct.IsCancellationRequested && Volatile.Read(ref _sessionGen) == gen)
             {
-                int n = _srtRecv!(dataSock, recvBuf, recvBuf.Length);
+                int activeSock = Volatile.Read(ref _srtSock);
+                if (activeSock == SRT_INVALID_SOCK) break;
+
+                int n = _srtRecv!(activeSock, recvBuf, recvBuf.Length);
                 if (n > 0)
                 {
-                    udpOut.Send(recvBuf, n, localEp);
+                    try { udpOut.Send(recvBuf, n, localEp); }
+                    catch (SocketException) { /* Ignore transient loopback bind race */ }
                 }
                 else if (n == SRT_ERROR)
                 {
@@ -545,7 +580,7 @@ public sealed class SrtStatsBridge : IDisposable
                     // 6002 = SRT_EASYNCRCV, 6003 = SRT_ETIMEOUT (expected on 500ms rcv timeout)
                     if (err != 6002 && err != 6003)
                     {
-                        if (!ct.IsCancellationRequested)
+                        if (!ct.IsCancellationRequested && Volatile.Read(ref _sessionGen) == gen)
                             LastError = $"SRT 수신 종료 ({GetSafeSrtError()})";
                         break;
                     }
@@ -556,7 +591,7 @@ public sealed class SrtStatsBridge : IDisposable
                 {
                     lastStatsUtc = now;
                     var perf = default(SRT_TRACEBSTATS);
-                    if (_srtBStats!(dataSock, ref perf, 1) == 0)
+                    if (_srtBStats!(activeSock, ref perf, 1) == 0 && Volatile.Read(ref _sessionGen) == gen)
                     {
                         RttMs = double.IsFinite(perf.msRTT) ? Math.Max(0, perf.msRTT) : 0;
                         RecvMbps = double.IsFinite(perf.mbpsRecvRate) ? Math.Max(0, perf.mbpsRecvRate) : 0;
@@ -572,18 +607,21 @@ public sealed class SrtStatsBridge : IDisposable
         }
         catch (Exception ex)
         {
-            if (!ct.IsCancellationRequested)
+            if (!ct.IsCancellationRequested && Volatile.Read(ref _sessionGen) == gen)
                 LastError = $"SRT 브리지 예외: {SecretProtector.SanitizeUrlForLogs(ex.Message)}";
         }
         finally
         {
             ClearParsedSecrets(ref p);
-            IsConnected = false;
             try { udpOut?.Dispose(); } catch { }
-            CloseSocketSafe(ref dataSock);
-            if (sock != dataSock) CloseSocketSafe(ref sock);
-            _srtSock = SRT_INVALID_SOCK;
-            _listenSock = SRT_INVALID_SOCK;
+            if (Volatile.Read(ref _sessionGen) == gen)
+            {
+                IsConnected = false;
+                IsListening = false;
+                CloseSocketSafe(ref _srtSock);
+                CloseSocketSafe(ref _listenSock);
+            }
+            ReleasePortValue(localUdpPort);
         }
     }
 
@@ -638,7 +676,7 @@ public sealed class SrtStatsBridge : IDisposable
         }
     }
 
-    private static IPAddress? ResolveIpv4(string host, bool isListener)
+    private static IPAddress? ResolveIpv4(string host, bool isListener, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(host) || host == "0.0.0.0")
             return isListener ? IPAddress.Any : IPAddress.Loopback;
@@ -648,7 +686,9 @@ public sealed class SrtStatsBridge : IDisposable
 
         try
         {
-            var addrs = Dns.GetHostAddresses(host);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(3000);
+            var addrs = Dns.GetHostAddressesAsync(host, timeoutCts.Token).GetAwaiter().GetResult();
             return addrs.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork);
         }
         catch
@@ -689,14 +729,13 @@ public sealed class SrtStatsBridge : IDisposable
         }
     }
 
-    private static void ReleaseAllocatedPort(ref int port)
+    private static void ReleasePortValue(int port)
     {
         if (port <= 0) return;
         lock (PortLock)
         {
             AllocatedPorts.Remove(port);
         }
-        port = 0;
     }
 
     private static void CloseSocketSafe(ref int sock)
@@ -714,6 +753,8 @@ public sealed class SrtStatsBridge : IDisposable
             return LastError;
 
         string encTag = IsEncrypted ? "🔒 " : "";
+        if (IsListening && !IsConnected)
+            return $"{encTag}SRT Listener 대기 중...";
         return HasLiveTelemetry
             ? $"{encTag}RTT {RttMs:F1}ms · Retx {RetransPercent:F1}% · Loss {PacketsLost}"
             : $"{encTag}SRT 연결 중...";
@@ -721,8 +762,10 @@ public sealed class SrtStatsBridge : IDisposable
 
     public void Stop()
     {
+        Interlocked.Increment(ref _sessionGen);
         HasLiveTelemetry = false;
         IsConnected = false;
+        IsListening = false;
         IsEncrypted = false;
         RttMs = 0;
         RetransPercent = 0;
@@ -734,18 +777,22 @@ public sealed class SrtStatsBridge : IDisposable
         CloseSocketSafe(ref _srtSock);
         CloseSocketSafe(ref _listenSock);
 
-        try
+        var worker = _worker;
+        _worker = null;
+        if (worker != null && !worker.IsCompleted)
         {
-            if (_worker != null && !_worker.IsCompleted)
-                _worker.Wait(1200);
+            try { worker.Wait(250); } catch { }
         }
-        catch { }
 
         try { _cts?.Dispose(); } catch { }
         _cts = null;
-        _worker = null;
         LocalUdpUrl = string.Empty;
-        ReleaseAllocatedPort(ref _allocatedPort);
+        // Only release port immediately if worker already exited; otherwise worker finally releases it
+        if (worker == null || worker.IsCompleted)
+        {
+            ReleasePortValue(_allocatedPort);
+        }
+        _allocatedPort = 0;
     }
 
     public void Dispose()

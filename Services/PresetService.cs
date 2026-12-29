@@ -27,6 +27,7 @@ public static class PresetService
                 var s = JsonSerializer.Deserialize<AppSettings>(json, JsonOpts) ?? new AppSettings();
                 if (!string.IsNullOrEmpty(s.HttpApiKey))
                     s.HttpApiKey = SecretProtector.Unprotect(s.HttpApiKey);
+                s.Normalize();
                 return s;
             }
         }
@@ -36,16 +37,26 @@ public static class PresetService
 
     public static void SaveSettings(AppSettings settings)
     {
+        var origKey = settings.HttpApiKey;
         try
         {
             Directory.CreateDirectory(EmbeddedRuntimeExtractor.AppDataRoot);
-            var origKey = settings.HttpApiKey;
             if (!string.IsNullOrEmpty(origKey))
                 settings.HttpApiKey = SecretProtector.Protect(origKey);
-            File.WriteAllText(SettingsPath, JsonSerializer.Serialize(settings, JsonOpts));
-            settings.HttpApiKey = origKey;
+            WriteAllTextAtomic(SettingsPath, JsonSerializer.Serialize(settings, JsonOpts));
         }
         catch { }
+        finally
+        {
+            settings.HttpApiKey = origKey;
+        }
+    }
+
+    private static void WriteAllTextAtomic(string targetPath, string content)
+    {
+        var tmp = targetPath + $".{Guid.NewGuid():N}.tmp";
+        File.WriteAllText(tmp, content);
+        File.Move(tmp, targetPath, overwrite: true);
     }
 
     private static readonly HashSet<string> LegacyDefaultSlotNames = new(StringComparer.OrdinalIgnoreCase)
@@ -136,7 +147,7 @@ public static class PresetService
                     return c;
                 }).ToList()
             }).ToList();
-            File.WriteAllText(PresetsPath, JsonSerializer.Serialize(safeCopy, JsonOpts));
+            WriteAllTextAtomic(PresetsPath, JsonSerializer.Serialize(safeCopy, JsonOpts));
         }
         catch { }
     }

@@ -28,7 +28,7 @@ public class SlotConfig
 
     public SlotConfig Clone() => (SlotConfig)MemberwiseClone();
 
-    public string GetBadgeHex() => PlatformLabel.ToUpperInvariant() switch
+    public string GetBadgeHex() => (PlatformLabel ?? "NONE").ToUpperInvariant() switch
     {
         "YOUTUBE" => "#EF4444",
         "TWITCH" => "#9333EA",
@@ -58,6 +58,7 @@ public class AppSettings
     public bool AlwaysOnTop { get; set; } = false;
     public bool ShowVuMeters { get; set; } = true;
     public bool PreferOmtPreviewStream { get; set; } = false;
+    public bool AutoSnapshotOnBlack { get; set; } = false;
     public int AutoReconnectSeconds { get; set; } = 3;
     public bool EnableHttpApi { get; set; } = false;
     public int HttpApiPort { get; set; } = 8090;
@@ -96,6 +97,10 @@ public class PresetProfile
 
     public void EnsureNineSlots()
     {
+        Slots ??= new List<SlotConfig>();
+        if (Slots.Count > 9) Slots.RemoveRange(9, Slots.Count - 9);
+        for (int i = 0; i < Slots.Count; i++)
+            Slots[i] ??= new SlotConfig { Index = i, Name = $"CH {i + 1}", Kind = SourceKind.Empty, PlatformLabel = "NONE" };
         while (Slots.Count < 9)
         {
             int idx = Slots.Count;

@@ -65,6 +65,23 @@ public static class LibMpvInterop
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     public static extern int mpv_command(IntPtr ctx, IntPtr[] args);
 
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr mpv_wait_event(IntPtr ctx, double timeout);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void mpv_wakeup(IntPtr ctx);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MpvEvent
+    {
+        public int EventId;
+        public int Error;
+        public ulong ReplyUserdata;
+        public IntPtr Data;
+    }
+
+    public const int MpvEventShutdown = 1;
+
     public static int Command(IntPtr ctx, params string[] args)
     {
         if (ctx == IntPtr.Zero) return -1;

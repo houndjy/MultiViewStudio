@@ -7,6 +7,17 @@ struct MultiViewStudioApp: App {
 
     init() {
         configureAudioSession()
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil,
+            queue: .main
+        ) { note in
+            guard let info = note.userInfo,
+                  let typeVal = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: typeVal),
+                  type == .ended else { return }
+            try? AVAudioSession.sharedInstance().setActive(true)
+        }
     }
 
     var body: some Scene {
